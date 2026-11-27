@@ -13,7 +13,7 @@
   "request_timeout_ms": 30000,
   "api_max_retries": 3,
   "max_api_pages": 2000,
-  "job_timeout_ms": 3600000,
+  "job_timeout_ms": 7200000,
   "cos": {
     "enabled": false,
     "bucket": "",
