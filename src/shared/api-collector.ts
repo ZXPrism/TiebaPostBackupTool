@@ -101,10 +101,24 @@ const legacy_emoticons = [
     { prefix: 'bearchildren_', count: 60, folder: 'bearchildren' },
     { prefix: 'B_00', count: 63, folder: 'bobo' },
     { prefix: 'w_00', count: 53, folder: 'ldw' },
+    { prefix: 'zxh_0', count: 50, folder: 'pczxh' },
+    { prefix: 'xyj_0', count: 50, folder: 'xyj' },
+    { prefix: '10th_0', count: 12, folder: '10th' },
     { prefix: 'yz_0', count: 46, folder: 'shadow' },
 ];
 
-function emoticon_url(name: string): string {
+// Ueditor's 痒小贱 pack. The PC API also exposes these GIFs under client
+// aliases 51–60; verify the label before replacing the missing client PNG.
+const yxj_labels = ['孤独寂寞冷', '光棍吃根油条', '可怜没人爱', '去tmd光棍节', '来捡肥皂啊', '给跪了', '惊呆了', '拿去撸', '哦女神', '楼主好人'];
+
+function emoticon_url(name: string, label: unknown): string {
+    const alias = /^image_emoticon(5[1-9]|60)$/.exec(name);
+    if (alias) {
+        const index = Number(alias[1]) - 50;
+        if (yxj_labels[index - 1] === label) {
+            return `https://tb2.bdstatic.com/tb/editor/images/yxj/yxj_0${String(index).padStart(2, '0')}.gif`;
+        }
+    }
     const editor = name.match(/^image_editoricon([1-9]\d?)$/);
     if (editor && Number(editor[1]) <= 50) {
         // Original mobile GIF resources, also used by legacy PC reply HTML.
@@ -166,7 +180,7 @@ export function render_api_content(value: unknown, note?: (message: string) => v
                     note?.('表情 [好运] 的原图缺失（原网页图片地址已核实返回 HTTP 404），已保留文字；原图地址: https://gsp0.baidu.com/5aAHeD3nKhI2p27j8IqW0jdnxx1xbK/tb/editor/images/client/shoubai_emoji_face_365.png');
                     return '[好运]';
                 }
-                const url = emoticon_url(name);
+                const url = emoticon_url(name, item.c);
                 return `<img class="BDE_Smiley" width="30" height="30" changedsize="false" src="${url}">`;
             }
             case 3:
@@ -175,6 +189,11 @@ export function render_api_content(value: unknown, note?: (message: string) => v
                 if (!dimensions) { throw new Error('接口图片 bsize 格式无效'); }
                 const source = type === 20 ? link(item.src, 'content.src') : original_image(item);
                 return `<img class="${type === 20 ? 'BDE_Smiley' : 'BDE_Image'}" src="${source}" width="${dimensions[1]}" height="${dimensions[2]}">`;
+            }
+            case 8: {
+                const value = text(item.link, 'content.link');
+                if (!value.startsWith('bdhd://')) { throw new Error('尚未支持的接口链接: type=8（非 bdhd 地址）'); }
+                return escape(value);
             }
             case 11: {
                 const source = link(item.static, 'content.static');
@@ -230,7 +249,7 @@ function comment(raw: RecordValue, users: Map<number, RecordValue>, nested: bool
     };
 }
 
-/** Transport-independent collector; request retries belong to the transport, with no page fallback. */
+/** Transport-independent collector; request retries belong to the transport. */
 export async function collect_api(
     post_id: number, request: ApiRequest,
     progress: (value: Progress) => Promise<void>,
@@ -259,6 +278,8 @@ export async function collect_api(
     };
     let metadata: Collection['metadata'] | undefined;
     let last_pid: number | undefined;
+    let previous_page: number | undefined;
+    let numbered_page: number | undefined;
     let finished = false;
     let has_fold_comment = false;
     let fold_comment_num: number | undefined;
@@ -273,10 +294,21 @@ export async function collect_api(
     for (let number = 1; number <= max_pages; number++) {
         signal.throwIfAborted();
         if (number === 1) { await report({ stage: '采集贴子', current: 0 }); }
-        const result = object(await request('/c/f/pb/page_pc', {
-            kz: String(post_id), ...(last_pid ? { last_pid: String(last_pid) } : { pn: '1' }),
-            lz: '0', r: '0', mark_type: '0', back: '0', fr: '', session_request_times: '1',
+        const get_page = async (position: Record<string, string>) => object(await request('/c/f/pb/page_pc', {
+            kz: String(post_id), ...position, lz: '0', r: '0', mark_type: '0', back: '0', fr: '', session_request_times: '1',
         }), 'page_pc');
+        let result = await get_page(numbered_page ? { pn: String(numbered_page) }
+            : last_pid ? { last_pid: String(last_pid) } : { pn: '1' });
+        if (!numbered_page && last_pid && previous_page && String(result.error_code) === '0'
+            && result.thread === undefined && result.page === undefined && result.post_list === undefined) {
+            // Some cursors return an empty success halfway through a numbered page.
+            // Replay that page and verify the overlap before continuing by page number.
+            numbered_page = previous_page;
+            result = await get_page({ pn: String(numbered_page) });
+            if (!array(result.post_list, 'post_list').some(post => Number(object(post, 'post').id) === last_pid)) {
+                throw new Error(`接口游标为空，按页码重读第 ${numbered_page} 页未找到衔接回复 post_id=${last_pid}`);
+            }
+        }
         const thread = object(result.thread, 'thread');
         const page = object(result.page, 'page');
         if (integer(thread.id, 'thread.id', 1) !== post_id) { throw new Error('接口返回的贴子 ID 不匹配'); }
@@ -291,6 +323,8 @@ export async function collect_api(
             const id = integer(user.id, 'user.id', 1);
             if (!users.has(id)) { users.set(id, user); }
         }
+        if (numbered_page && Number(page.current_page) !== numbered_page) { throw new Error(`接口未返回指定的第 ${numbered_page} 页`); }
+        previous_page = page.current_page === undefined ? undefined : integer(page.current_page, 'page.current_page', 1);
         const total = integer(page.total_page, 'page.total_page', 1);
         if (total > max_pages) { throw new Error(`接口页数 ${total} 超过 ${max_pages} 页限制`); }
         integer(thread.valid_post_num, 'thread.valid_post_num', 1);
@@ -363,6 +397,7 @@ export async function collect_api(
         await report({ stage: '采集贴子', current: number, total: collection.pages.total });
         if (finished) { break; }
         if (!posts.length) { throw new Error('接口声明还有下一页，但当前楼层列表为空'); }
+        if (numbered_page) { numbered_page++; continue; }
         if (raw_floors.length === previous_count) { throw new Error('接口楼层分页游标未前进'); }
         const cursor = [...posts].reverse().find(post => Number(post.floor) > 0);
         if (!cursor) { throw new Error('接口楼层分页游标未前进：本页只有置顶回答'); }

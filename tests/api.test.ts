@@ -346,6 +346,26 @@ test('recorded meme image preserves the body source and dimensions in floors and
     assert.equal(post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0].content, expected);
 });
 
+test('Zhang Xiaohe, Xiaoyaoji and tenth anniversary replies use the original GIF packs', () => {
+    for (const [name, folder] of [['zxh_008', 'pczxh'], ['xyj_030', 'xyj'], ['zxh_050', 'pczxh'], ['xyj_050', 'xyj'], ['10th_006', '10th'], ['10th_012', '10th']]) {
+        const html = render_api_content([{ type: 2, text: name }]);
+        assert(html.includes(`src="https://tb2.bdstatic.com/tb/editor/images/${folder}/${name}.gif"`));
+    }
+    for (const name of ['zxh_000', 'zxh_051', 'xyj_00', 'xyj_051', '10th_013']) {
+        assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
+    }
+});
+
+test('legacy client emoji and Baidu player text retain their content', () => {
+    assert.match(render_api_content([{ type: 2, text: 'image_emoticon51', c: '孤独寂寞冷' }]), /yxj\/yxj_001\.gif/);
+    assert.match(render_api_content([{ type: 2, text: 'image_emoticon53', c: '可怜没人爱' }]), /yxj\/yxj_003\.gif/);
+    assert.match(render_api_content([{ type: 2, text: 'image_emoticon53', c: '其他' }]), /client\/image_emoticon53\.png/);
+    assert.equal(render_api_content([{ type: 8, link: 'bdhd://莫背后说闲话，死人会笑，棺材会跳。' }]),
+        'bdhd://莫背后说闲话，死人会笑，棺材会跳。');
+    assert.equal(render_api_content([{ type: 8, link: 'bdhd://<a>' }]), 'bdhd://&lt;a&gt;');
+    assert.throws(() => render_api_content([{ type: 8, link: 'javascript:test' }]), /type=8/);
+});
+
 test('other recorded legacy emoji packs retain their original resources', async () => {
     const { content } = JSON.parse(await readFile('tests/regression/api-legacy-emoticons.json', 'utf8'));
     const html = render_api_content(content);
@@ -466,6 +486,30 @@ test('recorded topic links retain hashtag text and the original destination', as
     assert.equal(new URL(href).searchParams.get('topic_name'), ' 王一涵六六 ');
     assert.equal(new URL(href).searchParams.get('fid'), '3048214');
     assert.throws(() => render_api_content([{ type: 18, text: '#x#', link: 'javascript:alert(1)' }]), /HTTP/);
+});
+
+test('empty successful cursor response resumes on a numbered page with a verified overlap', async () => {
+    const records = structuredClone(fixtures);
+    const first = records[0].response;
+    const second = records[1].response;
+    const posts = first.post_list as Record<string, unknown>[];
+    const { request } = replay(records.slice(2));
+    for (const missing_anchor of [false, true]) {
+        const positions: string[] = [];
+        const collect = collect_api(baseline.id, async (path, params) => {
+            if (path !== records[0].path) { return request(path, params); }
+            positions.push(params.last_pid ?? params.pn);
+            if (params.last_pid) { return { error_code: 0 }; }
+            if (positions.length === 1) { return first; }
+            if (params.pn === '1') { return { ...first, post_list: missing_anchor ? posts.slice(0, -1) : posts }; }
+            return second;
+        }, progress, signal);
+        if (missing_anchor) { await assert.rejects(collect, /未找到衔接回复/); }
+        else {
+            assert.deepEqual((await collect).floors.map(f => f.index), baseline.floor_list.map(f => f.index));
+            assert.deepEqual(positions, ['1', String(posts.at(-1)?.id), '1', '2']);
+        }
+    }
 });
 
 test('API accepts changing page and reply totals while keeping the initial thread metadata', async () => {
