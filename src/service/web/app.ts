@@ -12,7 +12,8 @@ const start = element<HTMLButtonElement>('start-backup');
 const message = element<HTMLParagraphElement>('message');
 let selected: PostBackups | undefined;
 let generation = 0;
-let read_version = 0;
+let refreshing = false;
+let poll_timer: number | undefined;
 let starting = false;
 let last_backups = '';
 let submitted_here = false;
@@ -43,6 +44,8 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', classNam
 
 function reset_selection(): void {
     generation++;
+    window.clearTimeout(poll_timer);
+    refreshing = false;
     selected = undefined;
     starting = false;
     last_backups = '';
@@ -54,40 +57,78 @@ function reset_selection(): void {
 }
 input.addEventListener('input', reset_selection);
 
-async function query(value: string, token: number): Promise<void> {
-    const version = ++read_version;
-    const response = await api(`api/posts?url=${encodeURIComponent(value)}`);
-    const result = await response.json() as PostBackups;
-    if (token !== generation || version !== read_version) { return; }
+function display(result: PostBackups): void {
     selected = result;
     render(result);
     element('connection').textContent = '';
 }
+
+function schedule_poll(): void {
+    window.clearTimeout(poll_timer);
+    if (selected?.active && !document.hidden && !starting) {
+        poll_timer = window.setTimeout(() => { void refresh(); }, 2000);
+    }
+}
+
+async function refresh(): Promise<void> {
+    if (!selected || starting || refreshing || document.hidden) { return; }
+    refreshing = true;
+    window.clearTimeout(poll_timer);
+    const token = generation;
+    try {
+        const result = await query(selected.url);
+        if (token === generation) { display(result); }
+    } catch {
+        if (token === generation) {
+            element('connection').textContent = selected?.active ? '暂时无法更新，正在尝试恢复连接' : '暂时无法更新，请稍后重新查询';
+        }
+    } finally {
+        if (token === generation) { refreshing = false; schedule_poll(); }
+    }
+}
+
+async function query(value: string): Promise<PostBackups> {
+    const response = await api(`api/posts?url=${encodeURIComponent(value)}`);
+    return await response.json() as PostBackups;
+}
+
+window.addEventListener('focus', () => { void refresh(); });
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { window.clearTimeout(poll_timer); }
+    else { void refresh(); }
+});
 
 form.addEventListener('submit', event => {
     event.preventDefault();
     reset_selection();
     const token = generation;
     notify('正在查询…');
-    void query(input.value, token).then(() => { if (token === generation) { notify(''); } })
-        .catch(error => { if (token === generation) { notify(error.message, true); } });
+    void query(input.value).then(result => {
+        if (token !== generation) { return; }
+        display(result);
+        notify('');
+        schedule_poll();
+    }).catch(error => { if (token === generation) { notify(error.message, true); } });
 });
 
 start.addEventListener('click', () => {
     if (!selected || selected.active || starting) { return; }
     const post = selected;
-    const token = generation;
+    // A focus refresh started before submission may still return the old idle state.
+    const token = ++generation;
+    refreshing = false;
     starting = true;
     start.disabled = true;
     void api('api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: post.url }) })
-        .then(async () => {
+        .then(async response => {
+            const result = await response.json() as PostBackups;
             if (token !== generation) { return; }
             submitted_here = true;
             notify('已提交。关闭页面后，可重新输入原链接查询。');
-            await query(post.url, token);
+            display(result);
         }).catch(error => { if (token === generation) { notify(error.message, true); } })
         .finally(() => {
-            if (token === generation) { starting = false; start.disabled = false; }
+            if (token === generation) { starting = false; start.disabled = false; schedule_poll(); }
         });
 });
 
@@ -261,15 +302,3 @@ function render(result: PostBackups): void {
     }
     element('backups').replaceChildren(fragment);
 }
-
-async function poll(): Promise<void> {
-    const token = generation;
-    if (selected) {
-        try { await query(selected.url, token); }
-        catch {
-            if (token === generation) { element('connection').textContent = '暂时无法更新，正在尝试恢复连接'; }
-        }
-    }
-    setTimeout(() => { void poll(); }, 2000);
-}
-void poll();

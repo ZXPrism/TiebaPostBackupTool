@@ -143,7 +143,7 @@ test('service rejects missing or invalid environment cookies before taking the d
 test('configured base paths cover redirects, assets, queries, submissions, snapshots and downloads', async () => {
     const { JobQueue } = await import('../src/service/queue');
     const { create_app } = await import('../src/service/http');
-    const { writeFile } = await import('node:fs/promises');
+    const { rm } = await import('node:fs/promises');
     const post = JSON.parse(await readFile('tests/regression/post.json', 'utf8'));
     for (const prefix of ['', '/tpbt', '/tools/archive']) {
         const root = await mkdtemp(join(tmpdir(), 'tieba-prefix-'));
@@ -181,9 +181,14 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
             const result = await (await fetch(url)).json();
             assert.equal(result.backups.length, 1);
             const endpoint = base + '/api/jobs/' + result.backups[0].id;
-            assert.equal((await (await fetch(endpoint + '/snapshot')).json()).floors.length, 5);
+            const snapshot = await (await fetch(endpoint + '/snapshot')).json();
+            assert.equal(snapshot.floors.length, 5);
             assert.deepEqual(await (await fetch(endpoint + '/post.json')).json(), post);
             assert.equal(await (await fetch(endpoint + '/download')).text(), 'test archive');
+            const directory = queue.directory(result.backups[0].id);
+            await writeFile(join(directory, 'snapshot.json'), JSON.stringify(snapshot));
+            await rm(join(directory, 'post.json'));
+            assert.deepEqual(await (await fetch(endpoint + '/snapshot')).json(), snapshot);
         } finally {
             await queue.close();
             server.closeAllConnections();

@@ -23,6 +23,7 @@ export class DiskSpaceError extends Error {
 /** A single worker with durable job records. Interrupted jobs are never reported as complete. */
 export class JobQueue {
     private readonly jobs = new Map<string, Job>();
+    private readonly jobs_by_post = new Map<number, Job[]>();
     private running = false;
     private stopped = false;
     private current?: AbortController;
@@ -57,6 +58,7 @@ export class JobQueue {
                     } catch (error) { await this.log('warn', 'backup_metadata_unavailable', error, job.id); }
                 }
                 this.jobs.set(job.id, job);
+                this.index_job(job);
             } catch (error) {
                 await this.log('warn', 'job_record_unreadable', { id: name, error });
             }
@@ -67,6 +69,18 @@ export class JobQueue {
 
     get(id: string): Job | undefined { return this.jobs.get(id); }
     list(): Job[] { return [...this.jobs.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)); }
+    for_post(post_id: number): Job[] {
+        return [...(this.jobs_by_post.get(post_id) ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    }
+
+    private index_job(job: Job): Job[] {
+        const jobs = this.jobs_by_post.get(job.post_id);
+        if (jobs) { jobs.push(job); return jobs; }
+        const first = [job];
+        this.jobs_by_post.set(job.post_id, first);
+        return first;
+    }
+
     directory(id: string): string { return join(this.root, id); }
 
     log(level: LogLevel, event: string, detail: unknown, id?: string): Promise<void> {
@@ -81,11 +95,11 @@ export class JobQueue {
     async submit(input: unknown): Promise<Job> {
         if (this.stopped) { throw new Error('服务正在停止'); }
         const post = parse_post_url(input);
-        const previous = this.list().find(job => job.post_id === post.id && ['queued', 'running'].includes(job.status));
+        const previous = this.jobs_by_post.get(post.id)?.find(job => job.status === 'queued' || job.status === 'running');
         if (previous) { return previous; }
         await this.storage?.traffic?.check();
         if (this.stopped) { throw new Error('服务正在停止'); }
-        const pending = this.list().filter(job => job.status === 'queued' || job.status === 'running');
+        const pending = [...this.jobs.values()].filter(job => job.status === 'queued' || job.status === 'running');
         const existing = pending.find(job => job.post_id === post.id);
         if (existing) {
             await this.log('debug', 'reused_pending_job', { post_id: post.id }, existing.id);
@@ -99,8 +113,14 @@ export class JobQueue {
             created_at: now, updated_at: now, progress: { stage: '排队中' }, warnings: [],
         };
         this.jobs.set(job.id, job);
+        const history = this.index_job(job);
         try { await this.save(job); }
-        catch (error) { this.jobs.delete(job.id); throw error; }
+        catch (error) {
+            this.jobs.delete(job.id);
+            history.splice(history.indexOf(job), 1);
+            if (!history.length) { this.jobs_by_post.delete(post.id); }
+            throw error;
+        }
         await this.log('info', 'queued', { post_id: job.post_id }, job.id);
         this.start();
         return job;
@@ -146,21 +166,24 @@ export class JobQueue {
                 job.updated_at = new Date().toISOString();
                 await this.save(job);
                 await this.log('info', 'started', { post_id: job.post_id }, job.id);
-                const result = await this.runner(job, this.directory(job.id), async (progress: Progress) => {
-                    record_progress(job, progress);
-                    job.updated_at = new Date().toISOString();
+                let last_phase: ReturnType<typeof record_progress> | undefined;
+                let next_checkpoint = 0;
+                const update_progress = async (progress: Progress) => {
+                    const now = Date.now();
+                    const phase = record_progress(job, progress, now);
+                    job.updated_at = new Date(now).toISOString();
+                    if (phase === last_phase && performance.now() < next_checkpoint) { return; }
+                    last_phase = phase;
+                    next_checkpoint = performance.now() + 5000;
                     await this.save(job);
                     await this.log('debug', 'progress', progress, job.id);
-                }, controller.signal, (level, event, detail) => this.log(level, event, detail, job.id));
+                };
+                const result = await this.runner(job, this.directory(job.id), update_progress,
+                    controller.signal, (level, event, detail) => this.log(level, event, detail, job.id));
                 controller.signal.throwIfAborted();
                 if (this.storage) {
                     await this.log('info', 'archive_upload_started', {}, job.id);
-                    job.archive = await this.storage.publish(job.id, this.directory(job.id), result.filename, async progress => {
-                        record_progress(job, progress);
-                        job.updated_at = new Date().toISOString();
-                        await this.save(job);
-                        await this.log('debug', 'progress', progress, job.id);
-                    }, controller.signal);
+                    job.archive = await this.storage.publish(job.id, this.directory(job.id), result.filename, update_progress, controller.signal);
                     controller.signal.throwIfAborted();
                     await this.log('info', 'archive_upload_verified', {}, job.id);
                 }

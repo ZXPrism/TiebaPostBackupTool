@@ -689,7 +689,11 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
             files.set(name, archive.subarray(offset + 512, offset + 512 + size).toString());
             offset += 512 + Math.ceil(size / 512) * 512;
         }
-        assert.deepEqual(JSON.parse(files.get('post.json') || ''), post);
+        assert.equal(files.get('post.json'), await readFile(join(root, job.id, 'post.json'), 'utf8'));
+        const snapshot = JSON.parse(await readFile(join(root, job.id, 'snapshot.json'), 'utf8'));
+        assert.deepEqual(snapshot.floors, post.floor_list.slice(0, 5).map(({ index, comment }) => ({
+            index, author: comment.author, date: comment.date, content: comment.content,
+        })));
         assert(post.backup_date);
         assert.equal(new Date(post.backup_date).toISOString(), post.backup_date);
         assert((files.get('viewer.html') || '').includes(`datetime="${post.backup_date}"`));
@@ -1555,6 +1559,9 @@ test('worker waits for concurrent writes and cleans image files on download fail
         assert.equal(started, 2, 'Avatar and emoji must both have started writing');
         assert.equal(active, 0, 'Cleanup must wait for in-flight downloads');
         const remaining = await readdir(root);
+        if (scenario === 'failure') {
+            assert.equal(JSON.parse(await readFile(join(root, 'post.json'), 'utf8')).id, baseline.id);
+        }
         assert(!remaining.includes('images.tmp'));
         assert(!remaining.includes('backup.tar.tmp'));
         assert(!remaining.includes('backup.tar'));

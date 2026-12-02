@@ -4,7 +4,7 @@ import { save_image, save_images } from '../src/service/images';
 import { config } from '../src/service/config';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, mkdir, writeFile, readdir } from 'node:fs/promises';
+import { readFile, mkdtemp, mkdir, writeFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -298,6 +298,41 @@ test('queue serializes jobs, deduplicates pending posts, persists and recovers i
     assert.equal(restored.get(first.id)?.status, 'failed');
     assert.equal(restored.get(second.id)?.status, 'complete');
     await restored.close();
+});
+
+test('queue keeps progress live and checkpoints phase transitions and long phases', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'tieba-checkpoint-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    let elapsed = 0;
+    t.mock.method(performance, 'now', () => elapsed);
+    const queue = new JobQueue(root, async (job, directory, progress) => {
+        const persisted = async () => JSON.parse(await readFile(join(directory, 'job.json'), 'utf8')) as Job;
+        await progress({ stage: '下载图片', current: 0, total: 100 });
+        for (let current = 1; current <= 50; current++) {
+            await progress({ stage: '下载图片', current, total: 100 });
+        }
+        assert.equal(queue.get(job.id)?.progress.current, 50);
+        assert.equal((await persisted()).progress.current, 0);
+        elapsed += 5000;
+        await progress({ stage: '下载图片', current: 51, total: 100 });
+        assert.equal((await persisted()).progress.current, 51);
+        await progress({ stage: '打包文件' });
+        assert.equal((await persisted()).progress.stage, '打包文件');
+        return { filename: 'test.tar', floor_count: 1, image_count: 100, warnings: [] };
+    });
+    await queue.initialize();
+    const job = await queue.submit('123');
+    try {
+        const deadline = Date.now() + 3000;
+        while (['queued', 'running'].includes(job.status) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.equal(job.status, 'complete', job.error ?? 'Expected the job to complete');
+    } finally { await queue.close(); }
+    const saved = JSON.parse(await readFile(join(root, job.id, 'job.json'), 'utf8'));
+    assert.equal(saved.status, 'complete');
+    const log = await readFile(join(root, job.id, 'job.log'), 'utf8');
+    assert.equal(log.split('\n').filter(line => line.includes('"event":"progress"')).length, 3);
 });
 
 test('restart cancels persisted queued jobs without running them and records the interruption', async () => {

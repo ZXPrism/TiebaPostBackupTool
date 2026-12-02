@@ -1,9 +1,9 @@
 import { create_viewer_html } from '../shared/viewer';
 import { write_tar, type ArchiveFile } from './archive';
-import { mkdir, writeFile, rename, rm } from 'node:fs/promises';
+import { stat, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { finalize_post } from '../shared/post';
-import { ImageHandler } from '../shared/image_handler';
+import { create_snapshot } from './snapshot';
 import { allowed_url } from './resource-url';
 import { config } from './config';
 import { collect_api } from '../shared/api-collector';
@@ -70,10 +70,8 @@ export function create_runner(
                 async summary => { await log?.('warn', 'api_fold_summary_unresolved', { ...summary,
                     message: '接口标记存在折叠内容，但遍历楼层后未返回具体折叠楼层，继续备份已返回内容' }); });
             let image_error: unknown;
-            const images = new ImageHandler();
-            const post = finalize_post(metadata, floors, images);
-            await mkdir(directory, { recursive: true });
-            await writeFile(join(directory, 'post.json'), JSON.stringify(post, null, 2));
+            const post = finalize_post(metadata, floors);
+            const post_path = join(directory, 'post.json');
             const download_count = Object.keys(post.image_map || {}).length;
             await progress({ stage: '下载图片', current: 0, total: download_count });
             let updates = Promise.resolve();
@@ -104,16 +102,24 @@ export function create_runner(
             }, (current, total) => {
                 updates = updates.then(() => progress({ stage: '下载图片', current, total }));
                 return updates;
-            }, signal);
+            }, signal).catch(async error => {
+                // Preserve the collected post for diagnosis when an image download fails.
+                if (!signal.aborted) {
+                    try { await writeFile(post_path, JSON.stringify(post, null, 2)); }
+                    catch (write_error) { await log?.('warn', 'diagnostic_post_write_failed', write_error); }
+                }
+                throw error;
+            });
             signal.throwIfAborted();
             await progress({ stage: '整理图片' });
             const image_count = Object.keys(saved_images).length;
             post.backup_date = new Date().toISOString();
-            await writeFile(join(directory, 'post.json.tmp'), JSON.stringify(post, null, 2));
-            await rename(join(directory, 'post.json.tmp'), join(directory, 'post.json'));
+            await writeFile(post_path + '.tmp', JSON.stringify(post, null, 2));
+            await rename(post_path + '.tmp', post_path);
+            await writeFile(join(directory, 'snapshot.json'), JSON.stringify(create_snapshot(post)));
             await progress({ stage: '打包文件' });
             const files: Record<string, string | ArchiveFile> = {
-                'post.json': JSON.stringify(post, null, 2),
+                'post.json': { path: post_path, size: (await stat(post_path)).size },
                 'viewer.html': create_viewer_html(post),
                 'report.json': JSON.stringify({ backend: 'api', warnings, notes, floor_count: floors.length, image_count }, null, 2),
             };

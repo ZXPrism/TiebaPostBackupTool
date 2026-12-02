@@ -18,16 +18,17 @@ function describe_progress(value: Progress): Pick<ActiveBackup, 'phase' | 'progr
 }
 
 /** Persist the measurement origin with the job, independently of when a visitor opens the page. */
-export function record_progress(job: Job, progress: Progress, now = Date.now()): void {
+export function record_progress(job: Job, progress: Progress, now = Date.now()): ActiveBackup['phase'] {
     const previous = describe_progress(job.progress).progress;
     job.progress = { ...progress, collection: progress.collection ?? job.progress.collection };
     const current = describe_progress(job.progress);
     const timing = job.phase_timing;
-    if (!current.progress) { job.phase_timing = undefined; return; }
+    if (!current.progress) { job.phase_timing = undefined; return current.phase; }
     if (!timing || timing.phase !== current.phase || now < timing.started_at
         || current.progress.current < (previous?.current ?? timing.initial_current)) {
         job.phase_timing = { phase: current.phase, started_at: now, initial_current: current.progress.current };
     }
+    return current.phase;
 }
 
 export function active_backup(job: Job, now = Date.now()): ActiveBackup {

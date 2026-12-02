@@ -10,11 +10,11 @@ import { config, project_dir } from './config';
 import { compressed_file, negotiate_encoding } from './compression';
 import { parse_post_url } from './model';
 import { active_backup } from './progress';
-import type { PostBackups, Snapshot } from '../shared/service-contract';
-import type { Post } from '../shared/types';
+import type { PostBackups } from '../shared/service-contract';
+import { read_snapshot } from './snapshot';
 
 function post_backups(queue: JobQueue, post: { id: number; url: string }): PostBackups {
-    const jobs = queue.list().filter(job => job.post_id === post.id);
+    const jobs = queue.for_post(post.id);
     const active = jobs.find(job => job.status === 'queued' || job.status === 'running');
     const backups = jobs.filter(job => job.status === 'complete' || job.status === 'partial').map(job => ({
         id: job.id, title: job.title || `贴子 ${post.id}`, backup_date: job.backup_date || job.updated_at,
@@ -117,11 +117,7 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
                     json(response, 409, { error: '任务尚未生成可下载的备份' }); return;
                 }
                 if (match[2] === 'snapshot') {
-                    const post = JSON.parse(await readFile(join(queue.directory(job.id), 'post.json'), 'utf8')) as Post;
-                    const snapshot: Snapshot = { floors: post.floor_list.slice(0, 5).map(floor => ({
-                        index: floor.index, author: floor.comment.author, date: floor.comment.date, content: floor.comment.content,
-                    })) };
-                    json(response, 200, snapshot); return;
+                    json(response, 200, await read_snapshot(queue.directory(job.id))); return;
                 }
                 await queue.storage?.traffic?.check();
                 if (match[2] === 'download-url') {
