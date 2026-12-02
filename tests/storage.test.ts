@@ -1,8 +1,8 @@
+import { temp_directory, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, access, stat } from 'node:fs/promises';
+import { writeFile, readFile, access, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import COS from 'cos-nodejs-sdk-v5';
 import { cos_config, CosArchiveStore, type ArchiveStore } from '../src/service/storage';
 import { config } from '../src/service/config';
@@ -16,8 +16,8 @@ test('COS is opt-in and incomplete configuration fails without revealing secrets
         error instanceof Error && error.message.includes('TIEBA_COS_SECRET_ID') && !error.message.includes('private-key'));
 });
 
-test('COS uploads private verified representations, signs downloads and preserves source on verification failure', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'tieba-cos-'));
+test('COS uploads private verified representations, signs downloads and preserves source on verification failure', async t => {
+    const directory = await temp_directory(t, 'tieba-cos-');
     await writeFile(join(directory, 'backup.tar'), 'archive content '.repeat(1000));
     const uploaded: COS.UploadFileParams[] = [];
     const client = {
@@ -49,8 +49,8 @@ test('COS uploads private verified representations, signs downloads and preserve
     await access(join(directory, 'backup.tar'));
 });
 
-test('COS cancellation stops upload and never publishes a successful result', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'tieba-cancel-'));
+test('COS cancellation stops upload and never publishes a successful result', async t => {
+    const directory = await temp_directory(t, 'tieba-cancel-');
     await writeFile(join(directory, 'backup.tar'), 'archive');
     const controller = new AbortController();
     let cancelled = false;
@@ -63,8 +63,8 @@ test('COS cancellation stops upload and never publishes a successful result', as
     await access(join(directory, 'backup.tar'));
 });
 
-test('queue persists COS references before cleanup; snapshots and redirects survive restart; failed upload retains files', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'tieba-store-'));
+test('queue persists COS references before cleanup; snapshots and redirects survive restart; failed upload retains files', async t => {
+    const directory = await temp_directory(t, 'tieba-store-');
     const post = await readFile('tests/regression/post.json', 'utf8');
     let fail = false;
     const storage: ArchiveStore = {
@@ -83,13 +83,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     const queue = new JobQueue(directory, runner, storage);
     await queue.initialize();
     const job = await queue.submit('3022463586');
-    async function settled() {
-        const deadline = Date.now() + 5000;
-        while (queue.list().some(job => ['queued', 'running'].includes(job.status)) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 10));
-        }
-    }
-    await settled();
+    await wait_for_job(job);
     await queue.close();
     assert.equal(job.status, 'complete');
     const record = JSON.parse(await readFile(join(directory, job.id, 'job.json'), 'utf8'));
@@ -113,8 +107,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
         assert.equal(location.url, 'https://example.invalid/gzip?method=GET');
         fail = true;
         const failed = await restored.submit('3022463586');
-        const deadline = Date.now() + 5000;
-        while (['queued', 'running'].includes(failed.status) && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
+        await wait_for_job(failed);
         assert.equal(failed.status, 'failed');
         assert.equal(failed.archive, undefined);
         await access(join(directory, failed.id, 'backup.tar'));
@@ -125,7 +118,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     }
 });
 
-test('official SDK sends compressed bytes, MD5 and download headers over HTTP', async () => {
+test('official SDK sends compressed bytes, MD5 and download headers over HTTP', async t => {
     const { createServer } = await import('node:http');
     const { createHash } = await import('node:crypto');
     const { gunzipSync } = await import('node:zlib');
@@ -158,7 +151,7 @@ test('official SDK sends compressed bytes, MD5 and download headers over HTTP', 
     const address = server.address();
     assert(address && typeof address !== 'string');
     try {
-        const directory = await mkdtemp(join(tmpdir(), 'tieba-sdk-'));
+        const directory = await temp_directory(t, 'tieba-sdk-');
         const content = Buffer.from('archive content '.repeat(3000));
         await writeFile(join(directory, 'backup.tar'), content);
         const client = new COS({ SecretId: options.secret_id, SecretKey: options.secret_key, Domain: `127.0.0.1:${address.port}`,

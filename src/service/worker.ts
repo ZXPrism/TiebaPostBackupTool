@@ -9,7 +9,7 @@ import { config } from './config';
 import { collect_api } from '../shared/api-collector';
 import { create_api_request, RequestPacer } from './api';
 import type { Job, Progress } from './model';
-import { prepare_downloads } from './compression';
+import { compressed_file } from './compression';
 import type { Log } from './logging';
 import { HttpTransportError, open_http_session, type HttpSession } from './transport';
 import { save_image, save_images } from './images';
@@ -129,7 +129,7 @@ export function create_runner(
             await rename(join(directory, 'backup.tar.tmp'), join(directory, 'backup.tar'));
             await rm(image_directory, { recursive: true, force: true });
             await progress({ stage: '准备下载文件' });
-            await prepare_downloads(directory, signal);
+            await compressed_file(join(directory, 'backup.tar'), 'gzip', signal);
             return {
                 title: post.title, backup_date: post.backup_date,
                 filename: `${post.tieba_name.replace(/[^\p{L}\p{N}_. -]/gu, '_')}_${post.id}.tar`,

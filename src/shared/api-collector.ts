@@ -228,7 +228,19 @@ export function render_api_content(value: unknown, note?: (message: string) => v
     return html;
 }
 
-function comment(raw: RecordValue, users: Map<number, RecordValue>, nested: boolean, note: (message: string) => void): Comment {
+type RenderedComment = {
+    id: unknown; author_id: unknown; author: unknown; time: unknown;
+    content: string; notes?: string[];
+};
+type RenderedFloor = RenderedComment & { floor: number; sub_post_number: unknown; replies: RenderedComment[] };
+
+function render_record(raw: RecordValue): RenderedComment {
+    let notes: string[] | undefined;
+    const content = render_api_content(raw.content, message => { (notes ??= []).push(message); });
+    return { id: raw.id, author_id: raw.author_id, author: raw.author, time: raw.time, content, notes };
+}
+
+function comment(raw: RenderedComment, users: Map<number, RecordValue>, nested: boolean, note: (message: string) => void): Comment {
     const id = integer(raw.author_id, 'author_id', 1);
     const user = raw.author ? object(raw.author, 'author') : users.get(id);
     if (!user) { throw new Error(`接口缺少作者信息: author_id=${id}`); }
@@ -237,7 +249,8 @@ function comment(raw: RecordValue, users: Map<number, RecordValue>, nested: bool
     const day = nested ? date.slice(0, 10).replace(/-0/g, '-') : date.slice(0, 10);
     const raw_portrait = text(user.portrait, 'user.portrait');
     const portrait = nested ? raw_portrait.split('?')[0] : raw_portrait;
-    const content = render_api_content(raw.content, note);
+    raw.notes?.forEach(note);
+    const content = raw.content;
     const reply = content.match(/回复\s+<a[^>]+href="([^"]+)"[^>]*>([^<]+)<\/a>\s*:/);
     return {
         author: text(user.name_show || user.name, 'user.name_show/name'),
@@ -258,8 +271,8 @@ export async function collect_api(
     on_unlocated_fold?: (summary: UnlocatedFoldSummary) => Promise<void>,
 ): Promise<Collection> {
     const users = new Map<number, RecordValue>();
-    const raw_floors: RecordValue[] = [];
-    const pinned_floors: RecordValue[] = [];
+    const collected_floors: RenderedFloor[] = [];
+    const pinned_floors: RenderedFloor[] = [];
     const seen = new Set<number>();
     const warnings: string[] = [];
     const notes: string[] = [];
@@ -344,7 +357,7 @@ export async function collect_api(
         if (number === 1 && integer(batch[0].floor, 'first_floor.floor', 1) !== 1) { throw new Error('接口未返回第 1 楼，无法完整备份'); }
         const batch_ids = new Set<number>();
         let previous_floor = 0;
-        const previous_count = raw_floors.length;
+        const previous_count = collected_floors.length;
         for (let post of batch) {
             try {
                 const id = integer(post.id, 'post.id', 1);
@@ -375,21 +388,22 @@ export async function collect_api(
                 const folded = post.is_fold !== undefined && integer(post.is_fold, 'post.is_fold') > 0;
                 // Live pages can overlap. Keep the version first collected without rescanning.
                 if (seen.has(id)) { continue; }
-                if (!pinned && floor <= Number(raw_floors.at(-1)?.floor || 0)) { throw new Error(`接口出现乱序楼层: floor=${floor}, post_id=${id}`); }
+                if (!pinned && floor <= (collected_floors.at(-1)?.floor ?? 0)) { throw new Error(`接口出现乱序楼层: floor=${floor}, post_id=${id}`); }
                 // Detect unsupported content on receipt, before fetching later pages.
-                render_api_content(post.content);
+                const rendered = render_record(post);
+                const replies: RenderedComment[] = [];
                 await report_empty(post, post);
                 if (folded) { found_fold_content = true; }
                 if (post.sub_post_list) {
                     const embedded = array(object(post.sub_post_list, 'sub_post_list').sub_post_list, 'sub_post_list.sub_post_list');
                     for (const value of embedded) {
                         const reply = object(value, 'sub_post');
-                        at_reply(reply, post, () => render_api_content(reply.content));
+                        replies.push(at_reply(reply, post, () => render_record(reply)));
                         await report_empty(reply, post);
                     }
                 }
                 seen.add(id);
-                (pinned ? pinned_floors : raw_floors).push(post);
+                (pinned ? pinned_floors : collected_floors).push({ ...rendered, floor, sub_post_number: post.sub_post_number, replies });
             } catch (error) { throw content_error(error, post.floor, post.id); }
         }
         finished = !flag(page.has_more, 'page.has_more');
@@ -398,18 +412,18 @@ export async function collect_api(
         if (finished) { break; }
         if (!posts.length) { throw new Error('接口声明还有下一页，但当前楼层列表为空'); }
         if (numbered_page) { numbered_page++; continue; }
-        if (raw_floors.length === previous_count) { throw new Error('接口楼层分页游标未前进'); }
+        if (collected_floors.length === previous_count) { throw new Error('接口楼层分页游标未前进'); }
         const cursor = [...posts].reverse().find(post => Number(post.floor) > 0);
         if (!cursor) { throw new Error('接口楼层分页游标未前进：本页只有置顶回答'); }
         last_pid = integer(cursor.id, 'last_pid', 1);
     }
     if (!finished || !metadata) { throw new Error(`接口分页未结束，已达到 ${max_pages} 页限制`); }
     if (pinned_floors.length) {
-        raw_floors.push(...pinned_floors);
-        raw_floors.sort((a, b) => Number(a.floor) - Number(b.floor));
-        for (let index = 1; index < raw_floors.length; index++) {
-            const post = raw_floors[index];
-            if (Number(post.floor) === Number(raw_floors[index - 1].floor)) {
+        collected_floors.push(...pinned_floors);
+        collected_floors.sort((a, b) => a.floor - b.floor);
+        for (let index = 1; index < collected_floors.length; index++) {
+            const post = collected_floors[index];
+            if (post.floor === collected_floors[index - 1].floor) {
                 throw content_error(new Error('不同回复使用了相同的原始楼层编号'), post.floor, post.id);
             }
         }
@@ -418,21 +432,20 @@ export async function collect_api(
         // A summary flag alone does not prove that a visible floor is missing.
         // Report it only after pagination completes; actual content errors still fail.
         await on_unlocated_fold?.({ thread_id: post_id, page_count: collection.pages.current,
-            floor_count: raw_floors.length, ...(fold_comment_num !== undefined ? { fold_comment_num } : {}) });
+            floor_count: collected_floors.length, ...(fold_comment_num !== undefined ? { fold_comment_num } : {}) });
     }
-    let remaining_replies = raw_floors.reduce((sum, raw) => sum + integer(raw.sub_post_number, `第 ${raw.floor} 楼（post_id=${raw.id}）sub_post_number`), 0);
+    let remaining_replies = collected_floors.reduce((sum, raw) => sum + integer(raw.sub_post_number, `第 ${raw.floor} 楼（post_id=${raw.id}）sub_post_number`), 0);
     let completed_replies = 0;
     collection.replies = { current: 0, total: remaining_replies, complete: false };
     await report({ stage: '采集楼中楼' });
     const floors: Floor[] = [];
-    for (const raw of raw_floors) {
-        const index = integer(raw.floor, 'floor', 1);
+    for (const raw of collected_floors) {
+        const index = raw.floor;
         try {
             signal.throwIfAborted();
             const count = integer(raw.sub_post_number, 'sub_post_number');
             remaining_replies -= count;
-            let replies = raw.sub_post_list
-                ? array(object(raw.sub_post_list, 'sub_post_list').sub_post_list, 'sub_post_list.sub_post_list').map(value => object(value, 'sub_post')) : [];
+            let replies = raw.replies;
             if (replies.length < count) {
                 replies = [];
                 const reply_ids = new Set<number>();
@@ -456,9 +469,8 @@ export async function collect_api(
                             if (batch_ids.has(id)) { throw new Error('楼中楼单次响应存在重复回复 ID'); }
                             batch_ids.add(id);
                             if (!reply_ids.has(id)) {
-                                render_api_content(reply.content);
+                                replies.push(render_record(reply));
                                 reply_ids.add(id);
-                                replies.push(reply);
                             }
                         });
                         await report_empty(reply, raw);

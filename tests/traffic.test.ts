@@ -1,7 +1,7 @@
+import { temp_directory, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DailyTrafficGate, TrafficLimitError, TrafficUnavailableError, sum_traffic, traffic_day } from '../src/service/traffic';
 import { config } from '../src/service/config';
@@ -95,8 +95,8 @@ test('real COS SDK signs links only after quota checks and bounds their lifetime
     await assert.rejects(blocked.url({ ...options, prefix: 'backups/test' }, 'identity', 'GET'), TrafficLimitError);
 });
 
-test('quota blocks dispatch and every download route while current work and previews remain available', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-traffic-'));
+test('quota blocks dispatch and every download route while current work and previews remain available', async t => {
+    const root = await temp_directory(t, 'tieba-traffic-');
     let now = day + 3600000, usage = 0, calls = 0;
     const gate = new DailyTrafficGate(100, 1000, async () => usage, no_log, () => now);
     const storage: ArchiveStore = {
@@ -118,11 +118,6 @@ test('quota blocks dispatch and every download route while current work and prev
     const address = server.address();
     assert(address && typeof address !== 'string');
     const origin = `http://127.0.0.1:${address.port}`;
-    const settled = async (status: () => boolean) => {
-        const deadline = Date.now() + 3000;
-        while (!status() && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
-        assert(status());
-    };
     try {
         const first = await queue.submit('123');
         await running;
@@ -133,7 +128,8 @@ test('quota blocks dispatch and every download route while current work and prev
         assert.deepEqual(await rejected.json(), { error: '服务器日流量已达限额' });
         assert.equal((await queue.submit('123')).id, first.id);
         release();
-        await settled(() => second.status === 'failed');
+        await wait_for_job(second);
+        assert.equal(second.status, 'failed');
         assert.equal(first.status, 'complete');
         assert.equal(second.failure_reason, 'traffic_limit');
         assert.equal(calls, 1);
@@ -150,15 +146,16 @@ test('quota blocks dispatch and every download route while current work and prev
         now = day + 86400000; usage = 0;
         assert.equal((await fetch(`${origin}/api/jobs/${first.id}/download`, { redirect: 'manual' })).status, 302);
         const next = await queue.submit('126');
-        await settled(() => next.status === 'complete');
+        await wait_for_job(next);
+        assert.equal(next.status, 'complete');
     } finally {
         release(); await queue.close(); server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
 });
 
-test('awaiting the traffic check cannot bypass pending-job deduplication or queue capacity', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-admission-'));
+test('awaiting the traffic check cannot bypass pending-job deduplication or queue capacity', async t => {
+    const root = await temp_directory(t, 'tieba-admission-');
     const original = config.max_pending;
     config.max_pending = 1;
     let release!: () => void;

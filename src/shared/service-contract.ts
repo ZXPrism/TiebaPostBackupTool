@@ -24,10 +24,13 @@ export interface PostBackups {
     post_id: number;
     url: string;
     backups: BackupSummary[];
-    active?: ActiveBackup;
+    active?: ActiveBackup & { id: string };
     last_attempt_failed: boolean;
     failure_reason?: 'post_unavailable' | 'disk_space' | 'traffic_limit' | 'traffic_unavailable';
 }
+
+/** A poll watching the same active job can reuse its previously received backup list. */
+export type PostUpdate = Omit<PostBackups, 'backups'> & { backups?: BackupSummary[] };
 
 export interface Snapshot {
     floors: { index: number; author: string; date: string; content: string }[];

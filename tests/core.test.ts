@@ -1,12 +1,12 @@
+import { temp_directory, wait_for_job } from './helpers';
 import { create_viewer_html } from '../src/shared/viewer';
 import { write_tar } from '../src/service/archive';
 import { save_image, save_images } from '../src/service/images';
 import { config } from '../src/service/config';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, mkdir, writeFile, readdir, rm } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import type { Post } from '../src/shared/types';
 import { compare_posts, regression_report } from '../src/shared/regression';
@@ -169,8 +169,8 @@ test('user URL validation and downloaded resource allowlist', () => {
     }
 });
 
-test('image content deduplication preserves references, source URLs and deterministic first filenames', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-image-dedup-'));
+test('image content deduplication preserves references, source URLs and deterministic first filenames', async t => {
+    const root = await temp_directory(t, 'tieba-image-dedup-');
     const post: Post = { ...baseline, image_map: {
         'https://tiebapic.baidu.com/first.png': 'image_1.png',
         'https://tiebapic.baidu.com/alias.jpg': 'image_2.jpg',
@@ -201,8 +201,8 @@ test('image content deduplication preserves references, source URLs and determin
     assert.equal(post.floor_list[0].sub_comment_list?.[0].avatar_url, 'image_3.png');
 });
 
-test('image streaming enforces the size limit, removes partial files and preserves references on failure', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-image-stream-'));
+test('image streaming enforces the size limit, removes partial files and preserves references on failure', async t => {
+    const root = await temp_directory(t, 'tieba-image-stream-');
     const signal = new AbortController().signal;
     const post: Post = { ...baseline, floor_list: [], image_map: { 'https://tiebapic.baidu.com/a': 'a.png' } };
     const original = structuredClone(post);
@@ -243,8 +243,8 @@ test('image normalization supports alias filenames without concealing changes to
     assert(compare_posts(post, renamed, true).length > 0, 'Splitting or merging alias groups remains visible');
 });
 
-test('streamed TAR preserves file bytes, padding and checksums', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-tar-stream-'));
+test('streamed TAR preserves file bytes, padding and checksums', async t => {
+    const root = await temp_directory(t, 'tieba-tar-stream-');
     const image = join(root, 'image.png');
     await writeFile(image, 'image');
     const target = join(root, 'backup.tar');
@@ -269,8 +269,8 @@ test('streamed TAR preserves file bytes, padding and checksums', async () => {
     await assert.rejects(write_tar(target, { 'image.png': { path: image, size: 5 } }, AbortSignal.abort()), /abort/i);
 });
 
-test('queue serializes jobs, deduplicates pending posts, persists and recovers interruption', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-queue-'));
+test('queue serializes jobs, deduplicates pending posts, persists and recovers interruption', async t => {
+    const root = await temp_directory(t, 'tieba-queue-');
     let active = 0;
     let peak = 0;
     const queue = new JobQueue(root, async (_job, _directory, progress) => {
@@ -284,10 +284,7 @@ test('queue serializes jobs, deduplicates pending posts, persists and recovers i
     const first = await queue.submit('123');
     assert.equal((await queue.submit('123')).id, first.id);
     const second = await queue.submit('124');
-    const deadline = Date.now() + 3000;
-    while (queue.get(second.id)?.status !== 'complete' && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    await wait_for_job(second);
     assert.equal(queue.get(second.id)?.status, 'complete');
     assert.equal(peak, 1);
     await queue.close();
@@ -301,8 +298,7 @@ test('queue serializes jobs, deduplicates pending posts, persists and recovers i
 });
 
 test('queue keeps progress live and checkpoints phase transitions and long phases', async t => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-checkpoint-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await temp_directory(t, 'tieba-checkpoint-');
     let elapsed = 0;
     t.mock.method(performance, 'now', () => elapsed);
     const queue = new JobQueue(root, async (job, directory, progress) => {
@@ -323,10 +319,7 @@ test('queue keeps progress live and checkpoints phase transitions and long phase
     await queue.initialize();
     const job = await queue.submit('123');
     try {
-        const deadline = Date.now() + 3000;
-        while (['queued', 'running'].includes(job.status) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 10));
-        }
+        await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error ?? 'Expected the job to complete');
     } finally { await queue.close(); }
     const saved = JSON.parse(await readFile(join(root, job.id, 'job.json'), 'utf8'));
@@ -335,8 +328,8 @@ test('queue keeps progress live and checkpoints phase transitions and long phase
     assert.equal(log.split('\n').filter(line => line.includes('"event":"progress"')).length, 3);
 });
 
-test('restart cancels persisted queued jobs without running them and records the interruption', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-restart-'));
+test('restart cancels persisted queued jobs without running them and records the interruption', async t => {
+    const root = await temp_directory(t, 'tieba-restart-');
     const id = '00000000-0000-4000-8000-000000000001';
     await mkdir(join(root, id));
     await writeFile(join(root, id, 'job.json'), JSON.stringify({ id, post_id: 123, status: 'queued' }));
@@ -389,10 +382,10 @@ test('URL time rule accepts only observed numeric avatar/profile timestamps and 
     assert(regression_report(baseline, actual).differences.some(diff => diff.path.endsWith('.content')));
 });
 
-test('disk threshold rejects new submissions and queued work without interrupting the running job', async () => {
+test('disk threshold rejects new submissions and queued work without interrupting the running job', async t => {
     const { config } = await import('../src/service/config');
     const { DiskSpaceError } = await import('../src/service/queue');
-    const root = await mkdtemp(join(tmpdir(), 'tieba-disk-'));
+    const root = await temp_directory(t, 'tieba-disk-');
     const original = config.min_free_disk_bytes;
     let release!: () => void;
     let started!: () => void;
@@ -413,10 +406,7 @@ test('disk threshold rejects new submissions and queued work without interruptin
         assert.equal(queue.list().length, 2);
         assert.equal((await queue.submit('123')).id, first.id);
         release();
-        const deadline = Date.now() + 3000;
-        while (second.status !== 'failed' && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 10));
-        }
+        await wait_for_job(second);
         assert.equal(first.status, 'complete');
         assert.equal(second.status, 'failed');
         assert.equal(second.failure_reason, 'disk_space');

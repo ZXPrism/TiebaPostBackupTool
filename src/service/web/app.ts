@@ -1,4 +1,4 @@
-import type { ActiveBackup, BackupSummary, PostBackups, Snapshot } from '../../shared/service-contract';
+import type { ActiveBackup, BackupSummary, PostBackups, PostUpdate, Snapshot } from '../../shared/service-contract';
 import { format_remaining_time, type ProgressCount } from '../../shared/progress';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -58,8 +58,9 @@ function reset_selection(): void {
 input.addEventListener('input', reset_selection);
 
 function display(result: PostBackups): void {
+    const refresh_backups = selected?.backups !== result.backups;
     selected = result;
-    render(result);
+    render(result, refresh_backups);
     element('connection').textContent = '';
 }
 
@@ -76,7 +77,7 @@ async function refresh(): Promise<void> {
     window.clearTimeout(poll_timer);
     const token = generation;
     try {
-        const result = await query(selected.url);
+        const result = await query(selected.url, selected);
         if (token === generation) { display(result); }
     } catch {
         if (token === generation) {
@@ -87,9 +88,14 @@ async function refresh(): Promise<void> {
     }
 }
 
-async function query(value: string): Promise<PostBackups> {
-    const response = await api(`api/posts?url=${encodeURIComponent(value)}`);
-    return await response.json() as PostBackups;
+async function query(value: string, previous?: PostBackups): Promise<PostBackups> {
+    const params = new URLSearchParams({ url: value });
+    if (previous?.active?.id) { params.set('watch', previous.active.id); }
+    const response = await api(`api/posts?${params}`);
+    const update = await response.json() as PostUpdate;
+    const backups = update.backups ?? previous?.backups;
+    if (!backups) { throw new Error('未能读取备份列表，请重新查询'); }
+    return { ...update, backups };
 }
 
 window.addEventListener('focus', () => { void refresh(); });
@@ -259,7 +265,7 @@ function preview(backup: BackupSummary): HTMLDetailsElement {
     return details;
 }
 
-function render(result: PostBackups): void {
+function render(result: PostBackups, refresh_backups: boolean): void {
     element('results').hidden = false;
     element('results-title').textContent = `贴子 ${result.post_id}`;
     start.hidden = Boolean(result.active);
@@ -275,6 +281,7 @@ function render(result: PostBackups): void {
                     : '未能完成备份，未生成新的备份结果。';
     if (show_failure) { notify(''); }
     render_active(show_failure ? undefined : result.active);
+    if (!refresh_backups) { return; }
     const encoded = JSON.stringify(result.backups);
     if (encoded === last_backups) { return; }
     last_backups = encoded;

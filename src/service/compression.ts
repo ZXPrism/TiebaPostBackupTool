@@ -1,6 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
 import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 
@@ -63,12 +62,5 @@ export function compressed_file(file: string, encoding: Encoding, signal?: Abort
         } finally {
             await Promise.all([`${target}.tmp`, `${target}.json.tmp`].map(path => rm(path, { force: true })));
         }
-    }
-}
-
-export async function prepare_downloads(directory: string, signal?: AbortSignal): Promise<void> {
-    // Bound compression memory: the single collection worker prepares these one at a time.
-    for (const name of ['backup.tar', 'post.json']) {
-        await compressed_file(join(directory, name), 'gzip', signal);
     }
 }

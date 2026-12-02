@@ -10,23 +10,25 @@ import { config, project_dir } from './config';
 import { compressed_file, negotiate_encoding } from './compression';
 import { parse_post_url } from './model';
 import { active_backup } from './progress';
-import type { PostBackups } from '../shared/service-contract';
+import type { PostUpdate } from '../shared/service-contract';
 import { read_snapshot } from './snapshot';
 
-function post_backups(queue: JobQueue, post: { id: number; url: string }): PostBackups {
+function post_backups(queue: JobQueue, post: { id: number; url: string }, watch?: string | null): PostUpdate {
     const jobs = queue.for_post(post.id);
     const active = jobs.find(job => job.status === 'queued' || job.status === 'running');
+    const status = active ? { id: active.id, ...active_backup(active) } : undefined;
+    const checking = status?.phase === 'floors' && !status.progress?.current;
+    const previous = !active ? jobs[0] : checking ? jobs.find(job => job !== active) : undefined;
+    const update = { post_id: post.id, url: post.url, active: status,
+        last_attempt_failed: previous?.status === 'failed',
+        failure_reason: previous?.status === 'failed' ? previous.failure_reason : undefined };
+    if (active && active.id === watch) { return update; }
     const backups = jobs.filter(job => job.status === 'complete' || job.status === 'partial').map(job => ({
         id: job.id, title: job.title || `贴子 ${post.id}`, backup_date: job.backup_date || job.updated_at,
         filename: job.filename || 'backup.tar', floor_count: job.floor_count, image_count: job.image_count,
         partial: job.status === 'partial',
     })).sort((a, b) => b.backup_date.localeCompare(a.backup_date));
-    const status = active ? active_backup(active) : undefined;
-    const checking = status?.phase === 'floors' && !status.progress?.current;
-    const previous = !active ? jobs[0] : checking ? jobs.find(job => job !== active) : undefined;
-    return { post_id: post.id, url: post.url, backups, active: status,
-        last_attempt_failed: previous?.status === 'failed',
-        failure_reason: previous?.status === 'failed' ? previous.failure_reason : undefined };
+    return { ...update, backups };
 }
 
 function json(response: ServerResponse, status: number, data: unknown): void {
@@ -91,7 +93,7 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
                 let post;
                 try { post = parse_post_url(url.searchParams.get('url')); }
                 catch (error) { json(response, 400, { error: (error as Error).message }); return; }
-                json(response, 200, post_backups(queue, post)); return;
+                json(response, 200, post_backups(queue, post, url.searchParams.get('watch'))); return;
             }
             if (path === '/api/jobs' && request.method === 'POST') {
                 let data;

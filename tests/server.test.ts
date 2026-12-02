@@ -1,10 +1,10 @@
+import { temp_directory, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, access, writeFile } from 'node:fs/promises';
+import { readFile, access, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 
 async function server_config(directory: string, port = 0): Promise<string> {
     const value = JSON.parse(await readFile('config.json', 'utf8'));
@@ -15,8 +15,8 @@ async function server_config(directory: string, port = 0): Promise<string> {
     return path;
 }
 
-test('service starts, holds a durable lock and releases it on SIGTERM', { timeout: 15000 }, async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'tieba-server-'));
+test('service starts, holds a durable lock and releases it on SIGTERM', { timeout: 15000 }, async t => {
+    const directory = await temp_directory(t, 'tieba-server-');
     const child = spawn(process.execPath, ['--import', 'tsx', 'src/service/server.ts'], {
         env: { ...process.env, TIEBA_COOKIE: 'BDUSS=synthetic-startup', TIEBA_CONFIG: await server_config(directory) },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -47,7 +47,7 @@ test('service starts, holds a durable lock and releases it on SIGTERM', { timeou
         assert.equal((await fetch(origin)).status, 200);
         assert.equal((await fetch(`${origin}/.data/session.json`)).status, 404);
         {
-            const failed_directory = await mkdtemp(join(tmpdir(), 'tieba-server-failed-'));
+            const failed_directory = await temp_directory(t, 'tieba-server-failed-');
             const failed = spawn(process.execPath, ['--import', 'tsx', 'src/service/server.ts'], {
                 env: { ...process.env, TIEBA_COOKIE: 'BDUSS=synthetic-startup', TIEBA_CONFIG: await server_config(failed_directory, Number(new URL(origin).port)) }, stdio: 'ignore',
             });
@@ -118,9 +118,9 @@ test('native HTTP sends signed forms and cookies over the wire and does not foll
 });
 
 
-test('service rejects missing or invalid environment cookies before taking the data lock', { timeout: 15000 }, async () => {
+test('service rejects missing or invalid environment cookies before taking the data lock', { timeout: 15000 }, async t => {
     for (const cookie of [undefined, '', 'BAIDUID=synthetic-private-value']) {
-        const directory = await mkdtemp(join(tmpdir(), 'tieba-server-cookie-'));
+        const directory = await temp_directory(t, 'tieba-server-cookie-');
         const env: NodeJS.ProcessEnv = { ...process.env, TIEBA_CONFIG: await server_config(directory) };
         delete env.TIEBA_COOKIE;
         if (cookie !== undefined) { env.TIEBA_COOKIE = cookie; }
@@ -140,14 +140,17 @@ test('service rejects missing or invalid environment cookies before taking the d
     }
 });
 
-test('configured base paths cover redirects, assets, queries, submissions, snapshots and downloads', async () => {
+test('configured base paths cover redirects, assets, queries, submissions, snapshots and downloads', async t => {
     const { JobQueue } = await import('../src/service/queue');
     const { create_app } = await import('../src/service/http');
     const { rm } = await import('node:fs/promises');
     const post = JSON.parse(await readFile('tests/regression/post.json', 'utf8'));
     for (const prefix of ['', '/tpbt', '/tools/archive']) {
-        const root = await mkdtemp(join(tmpdir(), 'tieba-prefix-'));
+        const root = await temp_directory(t, 'tieba-prefix-');
+        let release!: () => void;
+        const hold = new Promise<void>(resolve => { release = resolve; });
         const queue = new JobQueue(root, async (_job, directory) => {
+            await hold;
             await writeFile(join(directory, 'post.json'), JSON.stringify(post));
             await writeFile(join(directory, 'backup.tar'), 'test archive');
             return { filename: 'backup.tar', floor_count: 28, image_count: 20, warnings: [] };
@@ -176,9 +179,18 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
             assert.deepEqual((await (await fetch(url)).json()).backups, []);
             const submitted = await fetch(base + '/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ url: String(post.id) }) });
             assert.equal(submitted.status, 202);
-            const deadline = Date.now() + 3000;
-            while (queue.list()[0]?.status !== 'complete' && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
-            const result = await (await fetch(url)).json();
+            const submission = await submitted.json();
+            assert.deepEqual(submission.backups, []);
+            const job = queue.list()[0];
+            assert.equal(submission.active.id, job.id);
+            const watching = url + '&watch=' + job.id;
+            const update = await (await fetch(watching)).json();
+            assert.equal(update.active.id, job.id);
+            assert(!('backups' in update));
+            assert.deepEqual((await (await fetch(url + '&watch=previous-job')).json()).backups, []);
+            release();
+            await wait_for_job(job);
+            const result = await (await fetch(watching)).json();
             assert.equal(result.backups.length, 1);
             const endpoint = base + '/api/jobs/' + result.backups[0].id;
             const snapshot = await (await fetch(endpoint + '/snapshot')).json();
@@ -190,6 +202,7 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
             await rm(join(directory, 'post.json'));
             assert.deepEqual(await (await fetch(endpoint + '/snapshot')).json(), snapshot);
         } finally {
+            release();
             await queue.close();
             server.closeAllConnections();
             await new Promise<void>(resolve => server.close(() => resolve()));
@@ -197,11 +210,11 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
     }
 });
 
-test('full queue exposes its actionable message but other submission failures stay generic', async () => {
+test('full queue exposes its actionable message but other submission failures stay generic', async t => {
     const { JobQueue } = await import('../src/service/queue');
     const { create_app } = await import('../src/service/http');
     const { config } = await import('../src/service/config');
-    const root = await mkdtemp(join(tmpdir(), 'tieba-full-queue-'));
+    const root = await temp_directory(t, 'tieba-full-queue-');
     const queue = new JobQueue(root, async (_job, _directory, _progress, signal) => {
         await new Promise<void>((_resolve, reject) => {
             signal.throwIfAborted();

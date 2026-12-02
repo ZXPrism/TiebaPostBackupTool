@@ -1,8 +1,8 @@
+import { temp_directory, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import { get, type IncomingHttpHeaders } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { compressed_file, negotiate_encoding } from '../src/service/compression';
@@ -31,8 +31,8 @@ test('HTTP encoding negotiation respects quality, explicit refusals and identity
     ]) { assert.equal(negotiate_encoding(header), expected, String(header)); }
 });
 
-test('compression cache is lossless, shared, reusable and invalidated by source replacement', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-compression-'));
+test('compression cache is lossless, shared, reusable and invalidated by source replacement', async t => {
+    const root = await temp_directory(t, 'tieba-compression-');
     const file = join(root, 'backup.tar');
     const original = Buffer.from('原始备份内容\n'.repeat(10000));
     await writeFile(file, original);
@@ -59,8 +59,8 @@ test('compression cache is lossless, shared, reusable and invalidated by source 
     assert(!(await readdir(root)).some(name => name.endsWith('.tmp')));
 });
 
-test('cancelled compression publishes no cache and can be retried', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-compression-abort-'));
+test('cancelled compression publishes no cache and can be retried', async t => {
+    const root = await temp_directory(t, 'tieba-compression-abort-');
     const file = join(root, 'backup.tar');
     await writeFile(file, Buffer.alloc(4 * 1024 * 1024, 65));
     const controller = new AbortController();
@@ -71,8 +71,8 @@ test('cancelled compression publishes no cache and can be retried', async () => 
     assert.deepEqual(gunzipSync(await readFile(await compressed_file(file, 'gzip'))), await readFile(file));
 });
 
-test('download routes send cached encoded bytes while preserving filenames and content types', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-compression-http-'));
+test('download routes send cached encoded bytes while preserving filenames and content types', async t => {
+    const root = await temp_directory(t, 'tieba-compression-http-');
     const json = JSON.stringify({ text: '测试内容'.repeat(10000) });
     await write_tar(join(root, 'source.tar'), { 'post.json': json });
     const archive = await readFile(join(root, 'source.tar'));
@@ -89,8 +89,7 @@ test('download routes send cached encoded bytes while preserving filenames and c
     const origin = `http://127.0.0.1:${address.port}`;
     try {
         const job = await queue.submit('123');
-        const deadline = Date.now() + 5000;
-        while (job.status !== 'complete' && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
+        await wait_for_job(job);
         assert.equal(job.status, 'complete');
         // Simulate an existing archive: no cache was prepared by its runner.
         for (const endpoint of ['download', 'post.json']) {

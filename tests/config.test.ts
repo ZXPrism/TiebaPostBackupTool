@@ -1,14 +1,14 @@
+import { temp_directory } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, access } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { load_config } from '../src/service/config';
 
-test('configuration requires every field and rejects unknown fields and unsafe values', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-config-'));
+test('configuration requires every field and rejects unknown fields and unsafe values', async t => {
+    const root = await temp_directory(t, 'tieba-config-');
     const file = join(root, 'config.json');
     const template = JSON.parse(await readFile('config.json', 'utf8'));
     for (const key of Object.keys(template)) {
@@ -39,8 +39,8 @@ test('configuration requires every field and rejects unknown fields and unsafe v
     assert.throws(() => load_config(join(root, 'absent.json')), /无法读取配置文件/);
 });
 
-test('startup requires the selected JSON and reads explicit values instead of legacy environment overrides', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-config-start-'));
+test('startup requires the selected JSON and reads explicit values instead of legacy environment overrides', async t => {
+    const root = await temp_directory(t, 'tieba-config-start-');
     const file = join(root, 'config.json');
     const value = JSON.parse(await readFile('config.json', 'utf8'));
     Object.assign(value, { data_dir: join(root, 'data'), port: 0, max_pending: 7,
@@ -79,7 +79,7 @@ test('startup requires the selected JSON and reads explicit values instead of le
     }
 });
 
-test('API attempts and image batches honor configured retry, timeout and concurrency values', async () => {
+test('API attempts and image batches honor configured retry, timeout and concurrency values', async t => {
     const { config } = await import('../src/service/config');
     const { create_api_request, RequestPacer } = await import('../src/service/api');
     const { save_image, save_images } = await import('../src/service/images');
@@ -105,7 +105,7 @@ test('API attempts and image batches honor configured retry, timeout and concurr
     }
 
     let current = 0, peak = 0;
-    const root = await mkdtemp(join(tmpdir(), 'tieba-image-config-'));
+    const root = await temp_directory(t, 'tieba-image-config-');
     const post = JSON.parse(await readFile('tests/regression/post.json', 'utf8'));
     post.image_map = { 'https://example.com/1': '1.png', 'https://example.com/2': '2.png', 'https://example.com/3': '3.png' };
     post.floor_list = [];

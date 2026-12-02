@@ -1,12 +1,12 @@
-import { test } from 'node:test';
+import { read_tar_entries, temp_directory, wait_for_job, wait_until } from './helpers';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, readdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { collect_api, render_api_content, type ApiRequest } from '../src/shared/api-collector';
 import { finalize_post } from '../src/shared/post';
-import { normalize_content_spaces, regression_report } from '../src/shared/regression';
+import { compare_posts, normalize_content_spaces, regression_report } from '../src/shared/regression';
 import { create_api_request, RequestPacer, sign_form } from '../src/service/api';
 import type { HttpClient, HttpResponse, HttpSession } from '../src/service/transport';
 import { create_runner } from '../src/service/worker';
@@ -15,6 +15,11 @@ import { config } from '../src/service/config';
 import type { Post } from '../src/shared/types';
 import type { Progress } from '../src/shared/progress';
 import type { PostBackups } from '../src/shared/service-contract';
+
+// Fixture workers keep their concurrency and pacers; batch cooldown is a production setting.
+const batch_delay = config.image_batch_delay_ms;
+before(() => { config.image_batch_delay_ms = 0; });
+after(() => { config.image_batch_delay_ms = batch_delay; });
 
 const fixtures = JSON.parse(await readFile('tests/regression/api-responses.json', 'utf8')) as {
     path: string; parameters: Record<string, string>; response: Record<string, unknown>;
@@ -44,18 +49,34 @@ test('recorded API responses: cursor pages, nested pages, complete content and s
     assert.deepEqual(result.floors.map(f => f.sub_comment_list?.length || 0), baseline.floor_list.map(f => f.sub_comment_list?.length || 0));
     assert.equal(result.floors.find(f => f.index === 21)?.sub_comment_list?.length, 18);
     const actual = finalize_post(result.metadata, result.floors);
-    const report = regression_report(baseline, actual);
-    assert.equal(report.strict_differences.length, 75);
-    assert.equal(report.differences.length, 32, 'Keep historical API fixture and downloaded-image mapping differences visible');
-    assert.equal(report.accepted_url_time_differences.length, 42);
-    assert.equal(report.accepted_space_differences.length, 0);
-    for (let i = 0; i < actual.floor_list.length; i++) {
-        const left = baseline.floor_list[i], right = actual.floor_list[i];
-        assert.equal(left.comment.date, right.comment.date);
-        assert.equal(left.comment.ip_location, right.comment.ip_location);
-        assert.deepEqual(left.sub_comment_list?.map(c => c.date), right.sub_comment_list?.map(c => c.date));
+    // The two recordings have different portrait timestamps. The plugin export also
+    // merged four pairs of identical avatars after downloading the image bytes.
+    const recorded_time = (url: string) => url.replace('?t=1792588318', '?t=1791894740')
+        .replace('?t=1792588319', '?t=1791894994');
+    const before_deduplication = new Map([
+        ['image_12.jpg', 'image_13.jpg'], ['image_14.jpg', 'image_15.jpg'],
+        ['image_16.jpg', 'image_17.jpg'], ['image_20.jpg', 'image_21.jpg'],
+    ]);
+    const recorded = structuredClone(baseline);
+    delete recorded.backup_date;
+    recorded.image_map = Object.fromEntries(Object.entries(baseline.image_map ?? {}).map(([url, name]) => [recorded_time(url), name]));
+    for (const floor of recorded.floor_list) {
+        if (floor.comment.homepage_url) { floor.comment.homepage_url = recorded_time(floor.comment.homepage_url); }
     }
-    assert.equal(Object.keys(actual.image_map || {}).length, 24);
+    const expected = structuredClone(recorded);
+    assert(expected.image_map);
+    for (const [url, name] of Object.entries(expected.image_map)) {
+        if (url.includes('/portrait/item/') && !url.includes('?')) {
+            expected.image_map[url] = before_deduplication.get(name) ?? name;
+        }
+    }
+    for (const floor of expected.floor_list) {
+        for (const reply of floor.sub_comment_list ?? []) {
+            if (reply.avatar_url) { reply.avatar_url = before_deduplication.get(reply.avatar_url) ?? reply.avatar_url; }
+        }
+    }
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(regression_report(baseline, actual).differences, compare_posts(recorded, expected));
     assert.equal(result.warnings.length, 0);
     assert.equal(actual.comment_cnt, baseline.comment_cnt);
 });
@@ -153,48 +174,39 @@ test('recorded unnumbered emoticon survives floor/reply collection and offline i
     }
 });
 
-test('legacy bubble bear emoticons survive nested collection and offline GIF mapping', async () => {
-    const { content } = JSON.parse(await readFile('tests/regression/api-qpx-emoticon.json', 'utf8'));
-    const url = 'https://tb2.bdstatic.com/tb/editor/images/qpx_n/b32.gif';
-    const records = structuredClone(fixtures);
-    const nested = records[2].response.data as Record<string, unknown>;
-    (nested.post_list as Record<string, unknown>[])[0].content = content;
-    const result = await collect_api(baseline.id, replay(records).request, progress, signal);
-    const post = finalize_post(result.metadata, result.floors);
-    const filename = post.image_map?.[url];
-    assert(filename?.endsWith('.gif'));
-    const reply = post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0];
-    assert.equal(reply?.content, render_api_content(content).replaceAll(url, `./images/${filename}`));
-    assert.equal((reply?.content.match(/<img /g) ?? []).length, 3);
-    for (let id = 1; id <= 62; id++) {
-        const name = `b${String(id).padStart(2, '0')}`;
-        assert(render_api_content([{ type: 2, text: name }]).includes(`/qpx_n/${name}.gif`));
-    }
-    for (const name of ['b00', 'b63', 'b1', 'b032', 'B32', 'b32.gif', 'b32/../x']) {
-        assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
-    }
-});
-
-test('green bean frog emoticons survive nested collection and offline GIF mapping', async () => {
-    const { content } = JSON.parse(await readFile('tests/regression/api-ldw-emoticon.json', 'utf8'));
-    const url = 'https://tb2.bdstatic.com/tb/editor/images/ldw/w_0019.gif';
-    const records = structuredClone(fixtures);
-    const nested = records[2].response.data as Record<string, unknown>;
-    (nested.post_list as Record<string, unknown>[])[0].content = content;
-    const result = await collect_api(baseline.id, replay(records).request, progress, signal);
-    const post = finalize_post(result.metadata, result.floors);
-    const filename = post.image_map?.[url];
-    assert(filename?.endsWith('.gif'));
-    const reply = post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0];
-    assert.equal(reply?.content, render_api_content(content).replaceAll(url, `./images/${filename}`));
-    for (let id = 1; id <= 53; id++) {
-        const name = `w_00${String(id).padStart(2, '0')}`;
-        assert(render_api_content([{ type: 2, text: name }]).includes(`/ldw/${name}.gif`));
-    }
-    for (const name of ['w_0000', 'w_0054', 'w_019', 'W_0019', 'w_0019.gif', 'w_0019/../x']) {
-        assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
-    }
-});
+for (const pack of [
+    { name: 'bubble bear', fixture: 'qpx', folder: 'qpx_n', prefix: 'b', example: 'b32', count: 62, occurrences: 3, text: '',
+        invalid: ['b00', 'b63', 'b1', 'b032', 'B32', 'b32.gif', 'b32/../x'] },
+    { name: 'green bean frog', fixture: 'ldw', folder: 'ldw', prefix: 'w_00', example: 'w_0019', count: 53, occurrences: 1, text: '',
+        invalid: ['w_0000', 'w_0054', 'w_019', 'W_0019', 'w_0019.gif', 'w_0019/../x'] },
+    { name: 'shadow', fixture: 'shadow', folder: 'shadow', prefix: 'yz_0', example: 'yz_006', count: 46, occurrences: 1,
+        text: '回复<a href="https://tieba.baidu.com/home/main?id=0000e5b9bbe79089e5bdb10000" class="at">@幻琉影</a> :',
+        invalid: ['yz_000', 'yz_047', 'yz_06', 'yz_0006', 'YZ_006', 'yz_006.gif', 'yz_006/../x'] },
+]) {
+    test(`${pack.name} emoticons survive nested collection and offline GIF mapping`, async () => {
+        const { content } = JSON.parse(await readFile(`tests/regression/api-${pack.fixture}-emoticon.json`, 'utf8'));
+        const url = `https://tb2.bdstatic.com/tb/editor/images/${pack.folder}/${pack.example}.gif`;
+        const image = `<img class="BDE_Smiley" width="30" height="30" changedsize="false" src="${url}">`;
+        const expected = pack.text + image.repeat(pack.occurrences);
+        assert.equal(render_api_content(content), expected);
+        const records = structuredClone(fixtures);
+        const nested = records[2].response.data as Record<string, unknown>;
+        (nested.post_list as Record<string, unknown>[])[0].content = content;
+        const result = await collect_api(baseline.id, replay(records).request, progress, signal);
+        const post = finalize_post(result.metadata, result.floors);
+        const filename = post.image_map?.[url];
+        assert(filename?.endsWith('.gif'));
+        const reply = post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0];
+        assert.equal(reply?.content, expected.replaceAll(url, `./images/${filename}`));
+        for (let id = 1; id <= pack.count; id++) {
+            const name = pack.prefix + String(id).padStart(2, '0');
+            assert(render_api_content([{ type: 2, text: name }]).includes(`/${pack.folder}/${name}.gif`));
+        }
+        for (const name of pack.invalid) {
+            assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
+        }
+    });
+}
 
 test('default face emoticons preserve floor/reply text and use official PNG/GIF filenames', async () => {
     const { floor, reply } = JSON.parse(await readFile('tests/regression/api-face-emoticons.json', 'utf8'));
@@ -226,28 +238,6 @@ test('default face emoticons preserve floor/reply text and use official PNG/GIF 
         assert.equal(render_api_content([{ type: 2, text: name }]), image(filename));
     }
     for (const name of ['i_f00', 'i_f71', 'i_f3', 'i_f003', 'I_f03', 'i_f03.png', 'i_f03/../x', 'i_f03" onerror="x']) {
-        assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
-    }
-});
-
-test('shadow emoticons preserve mentions and animated images in nested replies', async () => {
-    const { content } = JSON.parse(await readFile('tests/regression/api-shadow-emoticon.json', 'utf8'));
-    const url = 'https://tb2.bdstatic.com/tb/editor/images/shadow/yz_006.gif';
-    const expected = `回复<a href="https://tieba.baidu.com/home/main?id=0000e5b9bbe79089e5bdb10000" class="at">@幻琉影</a> :<img class="BDE_Smiley" width="30" height="30" changedsize="false" src="${url}">`;
-    assert.equal(render_api_content(content), expected);
-    const records = structuredClone(fixtures);
-    const nested = records[2].response.data as Record<string, unknown>;
-    (nested.post_list as Record<string, unknown>[])[0].content = content;
-    const result = await collect_api(baseline.id, replay(records).request, progress, signal);
-    const post = finalize_post(result.metadata, result.floors);
-    const filename = post.image_map?.[url];
-    assert(filename?.endsWith('.gif'));
-    assert.equal(post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0].content, expected.replace(url, `./images/${filename}`));
-    for (let id = 1; id <= 46; id++) {
-        const name = `yz_0${String(id).padStart(2, '0')}`;
-        assert(render_api_content([{ type: 2, text: name }]).includes(`/shadow/${name}.gif`));
-    }
-    for (const name of ['yz_000', 'yz_047', 'yz_06', 'yz_0006', 'YZ_006', 'yz_006.gif', 'yz_006/../x']) {
         assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
     }
 });
@@ -632,8 +622,8 @@ test('API refuses stalled pagination, inconsistent individual responses, hidden 
     assert.equal(render_api_content([{ type: 0, text: '<script>\n&' }]), '&lt;script&gt;<br>&amp;');
 });
 
-test('API service runner creates real JSON/viewer/TAR through the queue without navigating a page', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'tieba-api-worker-'));
+test('API service runner creates real JSON/viewer/TAR through the queue without navigating a page', async t => {
+    const root = await temp_directory(t, 'tieba-api-worker-');
     const calls: string[] = [];
     let closed = 0;
     const context = {
@@ -659,10 +649,7 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
     await queue.initialize();
     try {
         const job = await queue.submit(String(baseline.id));
-        const deadline = Date.now() + 10000;
-        while (!['complete', 'partial', 'failed'].includes(job.status) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 20));
-        }
+        await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error || 'Job did not complete');
         assert.equal(job.floor_count, 28);
         assert.equal(image_count, 24);
@@ -681,33 +668,23 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
                 }
             }
         }
-        const archive = await readFile(join(root, job.id, 'backup.tar'));
-        const files = new Map<string, string>();
-        for (let offset = 0; archive[offset];) {
-            const name = archive.subarray(offset, offset + 100).toString().split('\0')[0];
-            const size = parseInt(archive.subarray(offset + 124, offset + 135).toString(), 8);
-            files.set(name, archive.subarray(offset + 512, offset + 512 + size).toString());
-            offset += 512 + Math.ceil(size / 512) * 512;
-        }
-        assert.equal(files.get('post.json'), await readFile(join(root, job.id, 'post.json'), 'utf8'));
+        const files = await read_tar_entries(join(root, job.id, 'backup.tar'));
+        assert.equal(files.get('post.json')?.toString(), await readFile(join(root, job.id, 'post.json'), 'utf8'));
         const snapshot = JSON.parse(await readFile(join(root, job.id, 'snapshot.json'), 'utf8'));
         assert.deepEqual(snapshot.floors, post.floor_list.slice(0, 5).map(({ index, comment }) => ({
             index, author: comment.author, date: comment.date, content: comment.content,
         })));
         assert(post.backup_date);
         assert.equal(new Date(post.backup_date).toISOString(), post.backup_date);
-        assert((files.get('viewer.html') || '').includes(`datetime="${post.backup_date}"`));
-        assert.match(files.get('viewer.html') || '', /能玩了/);
-        assert.equal(JSON.parse(files.get('report.json') || '').backend, 'api');
-        assert.equal(JSON.parse(files.get('report.json') || '').image_count, 1);
-        assert.equal(files.get('images/image_1.jpg'), 'synthetic-image');
+        assert((files.get('viewer.html')?.toString() || '').includes(`datetime="${post.backup_date}"`));
+        assert.match(files.get('viewer.html')?.toString() || '', /能玩了/);
+        assert.equal(JSON.parse(files.get('report.json')?.toString() || '').backend, 'api');
+        assert.equal(JSON.parse(files.get('report.json')?.toString() || '').image_count, 1);
+        assert.equal(files.get('images/image_1.jpg')?.toString(), 'synthetic-image');
         assert.equal(files.size, 4);
-        for (const name of ['backup.tar', 'post.json']) {
-            for (const encoding of ['gzip']) {
-                assert((await readFile(join(root, job.id, `${name}.http.${encoding}`))).length > 0,
-                    'Completed jobs already have transmission caches');
-            }
-        }
+        const outputs = await readdir(join(root, job.id));
+        assert(outputs.includes('backup.tar.http.gzip'));
+        assert(!outputs.includes('post.json.http.gzip'));
     } finally { await queue.close(); }
 
     let attempts = 0;
@@ -722,7 +699,7 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
         'Only the in-flight batch may finish; never start a new batch after a failure');
 });
 
-test('verified unavailable original produces a complete job with a note in the archive', async () => {
+test('verified unavailable original produces a complete job with a note in the archive', async t => {
     const { content, source } = JSON.parse(await readFile('tests/regression/api-unavailable-emoticon.json', 'utf8'));
     const response = structuredClone(fixtures[0].response);
     Object.assign(response.page as object, { has_more: 0, total_page: 1 });
@@ -732,7 +709,7 @@ test('verified unavailable original produces a complete job with a note in the a
         close: async () => undefined,
         request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
-    const root = await mkdtemp(join(tmpdir(), 'tieba-api-missing-original-'));
+    const root = await temp_directory(t, 'tieba-api-missing-original-');
     const queue = new JobQueue(root, create_runner(async function* (_context, url) {
         assert(!url.includes('shoubai_emoji_face_365'), 'Do not download a known missing original');
         yield Buffer.from('synthetic-avatar');
@@ -740,28 +717,18 @@ test('verified unavailable original produces a complete job with a note in the a
     await queue.initialize();
     try {
         const job = await queue.submit(String(baseline.id));
-        const deadline = Date.now() + 5000;
-        while (!['complete', 'partial', 'failed'].includes(job.status) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 20));
-        }
+        await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error || 'Job did not complete');
         assert.deepEqual(job.warnings, []);
-        const archive = await readFile(join(root, job.id, 'backup.tar'));
-        let report;
-        for (let offset = 0; archive[offset];) {
-            const name = archive.subarray(offset, offset + 100).toString().split('\0')[0];
-            const size = parseInt(archive.subarray(offset + 124, offset + 135).toString(), 8);
-            if (name === 'report.json') { report = JSON.parse(archive.subarray(offset + 512, offset + 512 + size).toString()); }
-            offset += 512 + Math.ceil(size / 512) * 512;
-        }
-        assert(report);
+        const files = await read_tar_entries(join(root, job.id, 'backup.tar'));
+        const report = JSON.parse(files.get('report.json')?.toString() || '');
         assert.deepEqual(report.warnings, []);
         assert.equal(report.notes.length, 1);
         assert(report.notes[0].includes(source.web_image_url));
     } finally { await queue.close(); }
 });
 
-test('recorded empty floor completes a backup and writes its exact location to the task log', async () => {
+test('recorded empty floor completes a backup and writes its exact location to the task log', async t => {
     const fixture = JSON.parse(await readFile('tests/regression/api-empty-content.json', 'utf8'));
     const response = structuredClone(fixtures[0].response);
     Object.assign(response.page as object, { has_more: 0, total_page: 1 });
@@ -774,16 +741,13 @@ test('recorded empty floor completes a backup and writes its exact location to t
         close: async () => undefined,
         request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
-    const root = await mkdtemp(join(tmpdir(), 'tieba-api-empty-content-'));
+    const root = await temp_directory(t, 'tieba-api-empty-content-');
     const queue = new JobQueue(root, create_runner(async function* () { yield Buffer.from('avatar'); },
         new RequestPacer(0), new RequestPacer(0), async () => context));
     await queue.initialize();
     try {
         const job = await queue.submit(String(fixture.thread_id));
-        const deadline = Date.now() + 5000;
-        while (!['complete', 'partial', 'failed'].includes(job.status) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 20));
-        }
+        await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error || 'Job did not complete');
         const post = JSON.parse(await readFile(join(root, job.id, 'post.json'), 'utf8')) as Post;
         assert.equal(post.floor_list.find(f => f.index === 1048)?.comment.content, '<strong>此处内容暂无法备份</strong>');
@@ -995,12 +959,12 @@ test('large synthetic thread covers 380 API pages and 20,000 nested replies with
     assert.equal(now, 2379000, '39m39s of simulated request spacing; excludes real latency, images and packaging');
 });
 
-test('native HTTP backend backs up fixtures and scopes the environment cookie', async () => {
+test('native HTTP backend backs up fixtures and scopes the environment cookie', async t => {
     const { open_http_session } = await import('../src/service/transport');
     const { validate_cookie } = await import('../src/service/session');
     const previous = process.env.TIEBA_COOKIE;
     process.env.TIEBA_COOKIE = 'BDUSS=synthetic-secret; BAIDUID=synthetic-id';
-    const root = await mkdtemp(join(tmpdir(), 'tieba-native-'));
+    const root = await temp_directory(t, 'tieba-native-');
     let content_requests = 0, image_requests = 0;
     const send: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
@@ -1146,9 +1110,9 @@ test('main floors and nested replies both prefer display names and fall back to 
     }
 });
 
-test('unavailable post failure survives reload and stays distinct from generic failures in public queries', async () => {
+test('unavailable post failure survives reload and stays distinct from generic failures in public queries', async t => {
     const { create_app } = await import('../src/service/http');
-    const root = await mkdtemp(join(tmpdir(), 'tieba-unavailable-'));
+    const root = await temp_directory(t, 'tieba-unavailable-');
     let requests = 0;
     const context: HttpClient = { get: async () => { throw new Error('Unexpected GET'); }, post: async () => {
         requests++;
@@ -1161,8 +1125,7 @@ test('unavailable post failure survives reload and stays distinct from generic f
     });
     await queue.initialize();
     const job = await queue.submit('1234');
-    const deadline = Date.now() + 3000;
-    while (job.status !== 'failed' && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
+    await wait_for_job(job);
     await queue.close();
     assert.equal(job.status, 'failed');
     assert.equal(job.failure_reason, 'post_unavailable');
@@ -1192,22 +1155,21 @@ test('unavailable post failure survives reload and stays distinct from generic f
             assert(!JSON.stringify(data).includes('error_code'));
         }
         const other = await queue.submit('5678');
-        const deadline = Date.now() + 3000;
-        while (other.status !== 'failed' && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
+        await wait_for_job(other);
         const data = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=5678`)).json();
         assert.equal(data.last_attempt_failed, true);
         assert.equal(data.failure_reason, undefined);
         assert(!JSON.stringify(data).includes('private'));
         await queue.submit('1234');
-        const retry_deadline = Date.now() + 3000;
-        while (!advance && Date.now() < retry_deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
+        await wait_until(() => Boolean(advance), 'the retry to start');
         assert(advance);
         const checking = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=1234`)).json();
         assert.equal(checking.active.status, 'running');
         assert.equal(checking.last_attempt_failed, true, 'Retain the previous failure during validation');
         assert.equal(checking.failure_reason, 'post_unavailable');
         await advance({ stage: '采集贴子', collection: { pages: { current: 1, total: 2, complete: false } } });
-        const collecting = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=1234`)).json();
+        const collecting = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=1234&watch=${checking.active.id}`)).json();
+        assert(!('backups' in collecting));
         assert.equal(collecting.last_attempt_failed, false);
         assert.equal(collecting.failure_reason, undefined);
         assert.equal(collecting.active.progress.current, 1);
@@ -1219,14 +1181,14 @@ test('unavailable post failure survives reload and stays distinct from generic f
     }
 });
 
-test('fold summary does not hide content errors and the exact floor is persisted in failure logs', async () => {
+test('fold summary does not hide content errors and the exact floor is persisted in failure logs', async t => {
     const records = structuredClone(fixtures);
     records[0].response.has_fold_comment = 1;
     const folded = (records[1].response.post_list as Record<string, unknown>[])[0];
     folded.is_fold = 2;
     folded.content = [{ type: 99 }];
     const { request, calls } = replay(records);
-    const root = await mkdtemp(join(tmpdir(), 'tieba-fold-log-'));
+    const root = await temp_directory(t, 'tieba-fold-log-');
     const queue = new JobQueue(root, async () => {
         await collect_api(baseline.id, request, progress, signal);
         throw new Error('A folded floor must not produce a successful backup');
@@ -1234,8 +1196,7 @@ test('fold summary does not hide content errors and the exact floor is persisted
     try {
         await queue.initialize();
         const job = await queue.submit(String(baseline.id));
-        const deadline = Date.now() + 3000;
-        while (job.status !== 'failed' && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 10)); }
+        await wait_for_job(job);
         assert.equal(job.status, 'failed');
         assert.equal(calls.length, 2, 'Continue past the summary but stop immediately at the folded floor');
         await queue.close();
@@ -1252,7 +1213,7 @@ test('fold summary does not hide content errors and the exact floor is persisted
     } finally { await queue.close(); }
 });
 
-test('unlocated fold summary is logged once and the full worker completes nested replies, images and archive', async () => {
+test('unlocated fold summary is logged once and the full worker completes nested replies, images and archive', async t => {
     const records = structuredClone(fixtures);
     for (const record of records.filter(r => r.path === '/c/f/pb/page_pc')) {
         record.response.has_fold_comment = 1;
@@ -1266,16 +1227,13 @@ test('unlocated fold summary is logged once and the full worker completes nested
             return { status: () => 200, text: async () => JSON.stringify({ error_code: 0, data }), dispose: async () => undefined };
         } },
     } as unknown as HttpSession;
-    const root = await mkdtemp(join(tmpdir(), 'tieba-fold-summary-'));
+    const root = await temp_directory(t, 'tieba-fold-summary-');
     const queue = new JobQueue(root, create_runner(async function* () { yield Buffer.from('image'); },
         new RequestPacer(0), new RequestPacer(0), async () => context));
     await queue.initialize();
     try {
         const job = await queue.submit(String(baseline.id));
-        const deadline = Date.now() + 10000;
-        while (!['complete', 'partial', 'failed'].includes(job.status) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 20));
-        }
+        await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error || 'Job did not complete');
         await queue.close();
         assert.deepEqual(job.warnings, [], 'A diagnostic log must not mark the backup partial');
@@ -1434,6 +1392,23 @@ test('recorded voice reply keeps text in floors and both embedded and paginated 
     assert.deepEqual(result.warnings, []);
 });
 
+test('floor, embedded reply and paginated reply content are rendered once on receipt', async () => {
+    const records = structuredClone(fixtures);
+    let reads = 0;
+    const content = [{ type: 0, get text() { reads++; return 'recorded body'; } }];
+    const floor = records[0].response.first_floor as Record<string, unknown>;
+    floor.content = content;
+    floor.sub_post_number = 1;
+    floor.sub_post_list = { sub_post_list: [{ id: 99999, author_id: floor.author_id, time: floor.time, content }] };
+    const nested = records[2].response.data as Record<string, unknown>;
+    (nested.post_list as Record<string, unknown>[])[0].content = content;
+    const result = await collect_api(baseline.id, replay(records).request, progress, signal);
+    assert.equal(reads, 3);
+    assert.equal(result.floors[0].comment.content, 'recorded body');
+    assert.equal(result.floors[0].sub_comment_list?.[0].content, 'recorded body');
+    assert.equal(result.floors.find(f => f.index === 21)?.sub_comment_list?.[0].content, 'recorded body');
+});
+
 test('obsolete Flash players are ignored without losing adjacent text or accepting other media', async () => {
     const player = { type: 5, text: 'http://box.baidu.com/widget/flash/bdspacesong.swf?from=tieba&url=&name=&artist=&song_id=2342867&extra=&autoPlay=false&loop=true' };
     const content = [{ type: 0, text: '水墨丹青 - 李玉刚\n' }, player, { type: 0, text: '下一段' }];
@@ -1449,7 +1424,7 @@ test('obsolete Flash players are ignored without losing adjacent text or accepti
     assert.deepEqual(result.warnings, []);
 });
 
-test('image body interruptions retry through the image pacer, stop after three retries, and preserve cancellation', async () => {
+test('image body interruptions retry through the image pacer, stop after three retries, and preserve cancellation', async t => {
     const { open_http_session } = await import('../src/service/transport');
     const previous = process.env.TIEBA_COOKIE;
     process.env.TIEBA_COOKIE = 'BDUSS=synthetic-secret';
@@ -1492,7 +1467,7 @@ test('image body interruptions retry through the image pacer, stop after three r
                 } });
                 return new Response(body, { headers: { 'content-type': 'image/jpeg' } });
             };
-            const root = await mkdtemp(join(tmpdir(), 'tieba-image-retry-'));
+            const root = await temp_directory(t, 'tieba-image-retry-');
             const job = { id: 'image-retry', post_id: baseline.id, url: `https://tieba.baidu.com/p/${baseline.id}`,
                 status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' }, warnings: [] };
             const runner = create_runner(undefined, new RequestPacer(0), image_pacer,
@@ -1527,7 +1502,7 @@ test('image body interruptions retry through the image pacer, stop after three r
     }
 });
 
-test('worker waits for concurrent writes and cleans image files on download failure or packaging cancellation', async () => {
+test('worker waits for concurrent writes and cleans image files on download failure or packaging cancellation', async t => {
     for (const scenario of ['failure', 'cancel_pack']) {
         const response = structuredClone(fixtures[0].response);
         Object.assign(response.page as object, { has_more: 0, total_page: 1 });
@@ -1538,7 +1513,7 @@ test('worker waits for concurrent writes and cleans image files on download fail
             close: async () => undefined,
             request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
         } as unknown as HttpSession;
-        const root = await mkdtemp(join(tmpdir(), 'tieba-image-cleanup-'));
+        const root = await temp_directory(t, 'tieba-image-cleanup-');
         const controller = new AbortController();
         let started = 0, active = 0;
         const runner = create_runner(async function* () {
