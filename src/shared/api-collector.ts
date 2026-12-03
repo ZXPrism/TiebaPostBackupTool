@@ -234,31 +234,47 @@ type RenderedComment = {
 };
 type RenderedFloor = RenderedComment & { floor: number; sub_post_number: unknown; replies: RenderedComment[] };
 
-function render_record(raw: RecordValue): RenderedComment {
+/** Only registered accounts can be looked up by ID across pages. */
+function read_page_users(value: unknown, users: Map<number, RecordValue>): RecordValue | undefined {
+    const guests = new Map<unknown, RecordValue>();
+    for (const item of array(value, 'user_list')) {
+        const user = object(item, 'user');
+        const id = integer(user.id, 'user.id');
+        if (id === 0) { guests.set(user.name_show || user.name, user); }
+        else if (!users.has(id)) { users.set(id, user); }
+    }
+    return guests.size === 1 ? guests.values().next().value : undefined;
+}
+
+function render_record(raw: RecordValue, page_guest?: RecordValue): RenderedComment {
     let notes: string[] | undefined;
     const content = render_api_content(raw.content, message => { (notes ??= []).push(message); });
-    return { id: raw.id, author_id: raw.author_id, author: raw.author, time: raw.time, content, notes };
+    const author = raw.author ?? (Number(raw.author_id) === 0 ? page_guest : undefined);
+    return { id: raw.id, author_id: raw.author_id, author, time: raw.time, content, notes };
 }
 
 function comment(raw: RenderedComment, users: Map<number, RecordValue>, nested: boolean, note: (message: string) => void): Comment {
-    const id = integer(raw.author_id, 'author_id', 1);
+    const id = integer(raw.author_id, 'author_id');
     const user = raw.author ? object(raw.author, 'author') : users.get(id);
     if (!user) { throw new Error(`接口缺少作者信息: author_id=${id}`); }
-    if (integer(user.id, 'user.id', 1) !== id) { throw new Error(`接口作者 ID 不匹配: author_id=${id}`); }
+    if (integer(user.id, 'user.id') !== id) { throw new Error(`接口作者 ID 不匹配: author_id=${id}`); }
     const date = new Date((integer(raw.time, 'time') + 8 * 3600) * 1000).toISOString();
     const day = nested ? date.slice(0, 10).replace(/-0/g, '-') : date.slice(0, 10);
-    const raw_portrait = text(user.portrait, 'user.portrait');
-    const portrait = nested ? raw_portrait.split('?')[0] : raw_portrait;
     raw.notes?.forEach(note);
     const content = raw.content;
     const reply = content.match(/回复\s+<a[^>]+href="([^"]+)"[^>]*>([^<]+)<\/a>\s*:/);
-    return {
+    const result: Comment = {
         author: text(user.name_show || user.name, 'user.name_show/name'),
         date: `${day} ${date.slice(11, 16)}`, content,
-        ...(!nested && user.ip_address ? { ip_location: text(user.ip_address, 'user.ip_address') } : {}),
+        ...(reply ? { reply_to_author: reply[2], reply_to_homepage_url: reply[1] } : {}),
+    };
+    if (id === 0) { return { ...result, is_guest: true }; }
+    const raw_portrait = text(user.portrait, 'user.portrait');
+    const portrait = nested ? raw_portrait.split('?')[0] : raw_portrait;
+    return {
+        ...result, ...(!nested && user.ip_address ? { ip_location: text(user.ip_address, 'user.ip_address') } : {}),
         avatar_url: `https://gss0.bdstatic.com/6LZ1dD3d1sgCo2Kml5_Y_D3/sys/portrait/item/${portrait}`,
         homepage_url: `https://tieba.baidu.com/home/main?id=${portrait}${nested ? '&ie=utf-8' : ''}&fr=pb`,
-        ...(reply ? { reply_to_author: reply[2], reply_to_homepage_url: reply[1] } : {}),
     };
 }
 
@@ -331,11 +347,7 @@ export async function collect_api(
         has_fold_comment ||= page_has_fold_comment;
         const fold_count = Number(result.fold_comment_num);
         if (page_has_fold_comment && Number.isSafeInteger(fold_count) && fold_count >= 0) { fold_comment_num = fold_count; }
-        for (const value of array(result.user_list, 'user_list')) {
-            const user = object(value, 'user');
-            const id = integer(user.id, 'user.id', 1);
-            if (!users.has(id)) { users.set(id, user); }
-        }
+        const page_guest = read_page_users(result.user_list, users);
         if (numbered_page && Number(page.current_page) !== numbered_page) { throw new Error(`接口未返回指定的第 ${numbered_page} 页`); }
         previous_page = page.current_page === undefined ? undefined : integer(page.current_page, 'page.current_page', 1);
         const total = integer(page.total_page, 'page.total_page', 1);
@@ -390,7 +402,7 @@ export async function collect_api(
                 if (seen.has(id)) { continue; }
                 if (!pinned && floor <= (collected_floors.at(-1)?.floor ?? 0)) { throw new Error(`接口出现乱序楼层: floor=${floor}, post_id=${id}`); }
                 // Detect unsupported content on receipt, before fetching later pages.
-                const rendered = render_record(post);
+                const rendered = render_record(post, page_guest);
                 const replies: RenderedComment[] = [];
                 await report_empty(post, post);
                 if (folded) { found_fold_content = true; }
@@ -398,7 +410,7 @@ export async function collect_api(
                     const embedded = array(object(post.sub_post_list, 'sub_post_list').sub_post_list, 'sub_post_list.sub_post_list');
                     for (const value of embedded) {
                         const reply = object(value, 'sub_post');
-                        replies.push(at_reply(reply, post, () => render_record(reply)));
+                        replies.push(at_reply(reply, post, () => render_record(reply, page_guest)));
                         await report_empty(reply, post);
                     }
                 }
@@ -458,6 +470,7 @@ export async function collect_api(
                     await report({ stage: `采集第 ${index} 楼的楼中楼`, current: replies.length, total: Math.max(count, replies.length + 1) });
                     const result = object(await request('/c/f/pb/nestedFloor', { thread_id: String(post_id), post_id: String(raw.id), offset: String(offset) }), 'nestedFloor');
                     const page = object(result.page, 'nestedFloor.page');
+                    const page_guest = result.user_list === undefined ? undefined : read_page_users(result.user_list, users);
                     done = !flag(page.has_more, 'nestedFloor.page.has_more');
                     // An empty final page can omit post_list entirely (observed on live nested replies).
                     const batch = array(result.post_list === undefined && done ? [] : result.post_list, 'nestedFloor.post_list')
@@ -469,7 +482,7 @@ export async function collect_api(
                             if (batch_ids.has(id)) { throw new Error('楼中楼单次响应存在重复回复 ID'); }
                             batch_ids.add(id);
                             if (!reply_ids.has(id)) {
-                                replies.push(render_record(reply));
+                                replies.push(render_record(reply, page_guest));
                                 reply_ids.add(id);
                             }
                         });

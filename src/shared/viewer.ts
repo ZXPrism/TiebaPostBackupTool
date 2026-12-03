@@ -1,6 +1,7 @@
 import type { Comment, Post } from './types';
 
-function author_identity(comment: Comment): string {
+function author_identity(comment: Comment): string | undefined {
+    if (comment.is_guest) { return undefined; }
     try {
         const params = new URL(comment.homepage_url || '').searchParams;
         const id = params.get('id')?.split('?')[0];
@@ -15,8 +16,9 @@ function author_identity(comment: Comment): string {
  */
 export function create_viewer_html(post: Post, backup_date = new Date(post.backup_date ?? Date.now())): string {
     const owner = post.floor_list.find(floor => floor.index === 1)?.comment;
-    const owner_floor_indexes = owner ? post.floor_list.filter(floor => author_identity(floor.comment) === author_identity(owner))
-        .map(floor => floor.index) : [];
+    const owner_id = owner && author_identity(owner);
+    const owner_floor_indexes = post.floor_list.filter(floor => floor.index === 1
+        || (owner_id !== undefined && author_identity(floor.comment) === owner_id)).map(floor => floor.index);
     const json_data = JSON.stringify({ floor_list: post.floor_list, owner_floor_indexes }).replace(/</g, '\\u003c');
     const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] || char);
     const post_url = `https://tieba.baidu.com/p/${post.id}`;

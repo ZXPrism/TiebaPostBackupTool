@@ -81,6 +81,53 @@ test('recorded API responses: cursor pages, nested pages, complete content and s
     assert.equal(actual.comment_cnt, baseline.comment_cnt);
 });
 
+test('zero-ID guests retain the display name supplied for their floor or reply', async () => {
+    const records = structuredClone(fixtures);
+    const first_page = records[0].response, second_page = records[1].response;
+    const first = first_page.first_floor as Record<string, unknown>;
+    const second = (second_page.post_list as Record<string, unknown>[])[0];
+    const guest = { id: 0, name_show: '192.0.2.*', portrait: 'unused-guest-token', ip_address: 'unused' };
+    const other = { id: '0', name: '198.51.100.*' };
+    (first_page.user_list as unknown[]).push(guest);
+    (second_page.user_list as unknown[]).push(other);
+    first.author_id = '0';
+    second.author_id = 0;
+    first.sub_post_number = 1;
+    first.sub_post_list = { sub_post_list: [{ id: 12345, author_id: 0, author: other, time: first.time, content: [] }] };
+    const nested = records[2].response.data as Record<string, unknown>;
+    nested.user_list = [guest];
+    const reply = (nested.post_list as Record<string, unknown>[])[0];
+    reply.author_id = 0;
+    delete reply.author;
+
+    const { request, calls } = replay(records);
+    const { floors } = await collect_api(baseline.id, request, progress, signal);
+    assert.equal(calls.length, 5);
+    const guests = [floors[0].comment, floors[0].sub_comment_list?.[0],
+        floors.find(f => f.index === Number(second.floor))?.comment, floors.find(f => f.index === 21)?.sub_comment_list?.[0]];
+    assert.deepEqual(guests.map(c => c?.author), [guest.name_show, other.name, other.name, guest.name_show]);
+    for (const comment of guests) {
+        assert(comment?.is_guest);
+        assert.equal(comment.homepage_url, undefined);
+        assert.equal(comment.avatar_url, undefined);
+        assert.equal(comment.ip_location, undefined);
+    }
+    assert(floors[1].comment.homepage_url);
+});
+
+test('a zero ID shared by different guest names requires an author on the floor itself', async () => {
+    const records = structuredClone(fixtures);
+    const page = records[0].response;
+    const guests = [{ id: 0, name_show: '192.0.2.*' }, { id: 0, name_show: '198.51.100.*' }];
+    (page.user_list as unknown[]).push(...guests);
+    const floor = page.first_floor as Record<string, unknown>;
+    floor.author_id = 0;
+    await assert.rejects(collect_api(baseline.id, replay(records).request, progress, signal), /第 1 楼.*缺少作者信息/);
+    floor.author = guests[1];
+    const { floors } = await collect_api(baseline.id, replay(records).request, progress, signal);
+    assert.equal(floors[0].comment.author, guests[1].name_show);
+});
+
 test('collection progress counts completed pages and all nested replies across floors', async () => {
     const updates: Progress[] = [];
     const { request, calls } = replay();

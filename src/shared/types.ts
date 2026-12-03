@@ -20,6 +20,7 @@ export interface Floor {
 
 export interface Comment {
     author: string,
+    is_guest?: boolean, // A legacy guest's display name does not identify an account.
     date: string,
     content: string, // may contain HTML tags
     ip_location?: string,

@@ -462,5 +462,9 @@ test('viewer owner filter identifies accounts across display names and URL times
         { index: 1, comment: comment('旧备份楼主') }, { index: 2, comment: comment('别人') },
         { index: 3, comment: comment('旧备份楼主') },
     ] }).owner_floor_indexes, [1, 3]);
+    const guest = { ...comment('192.0.2.*'), is_guest: true };
+    assert.deepEqual(data({ ...post, floor_list: [
+        { index: 1, comment: guest }, { index: 2, comment: guest }, { index: 3, comment: comment(guest.author) },
+    ] }).owner_floor_indexes, [1]);
     assert.deepEqual(data({ ...post, floor_list: [] }).owner_floor_indexes, []);
 });
