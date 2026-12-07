@@ -82,6 +82,25 @@ export function regression_report(expected: Post, actual: Post, options: Regress
         differences: comparison.filter(diff => !accepted.has(diff)) };
 }
 
+/** Tieba may change or stop displaying individual authors' IP regions between live collections. */
+export function live_regression_report(expected: Post, actual: Post, options: RegressionOptions = {}) {
+    const report = regression_report(expected, actual, options);
+    const labeled_floors = (post: Post) => post.floor_list.filter(({ comment }) =>
+        typeof comment.ip_location === 'string' && comment.ip_location.trim() !== '').length;
+    const ip_location_counts = { expected: labeled_floors(expected), actual: labeled_floors(actual) };
+    const all_ip_locations_lost = ip_location_counts.expected > 0 && ip_location_counts.actual === 0;
+    const accepted_ip_location_differences: Difference[] = [];
+    const differences = report.differences.filter(diff => {
+        if (!options.strict && !all_ip_locations_lost && /^\$\.floor_list\[\d+\]\.comment\.ip_location$/.test(diff.path)
+            && [diff.expected, diff.actual].every(value => value === undefined || typeof value === 'string')) {
+            accepted_ip_location_differences.push(diff);
+            return false;
+        }
+        return true;
+    });
+    return { ...report, differences, ip_location_counts, all_ip_locations_lost, accepted_ip_location_differences };
+}
+
 function canonicalize(post: Post, normalize_images: boolean): unknown {
     const copy = JSON.parse(JSON.stringify(post)) as Post;
     if (!normalize_images) { return copy; }

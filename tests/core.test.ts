@@ -9,7 +9,7 @@ import { readFile, mkdir, writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Post } from '../src/shared/types';
-import { compare_posts, regression_report } from '../src/shared/regression';
+import { compare_posts, live_regression_report, regression_report } from '../src/shared/regression';
 import { finalize_post } from '../src/shared/post';
 import { parse_post_url, type Job } from '../src/service/model';
 import { format_remaining_time } from '../src/shared/progress';
@@ -92,6 +92,48 @@ test('saved backup date drives the viewer and is explicitly accounted for in reg
     }
     assert.equal(regression_report(baseline, { ...post, title: 'changed' }).differences.length, 1);
     assert.equal(baseline.backup_date, '2026-10-21T13:12:11.772Z');
+});
+
+test('live region changes, losses and additions are reported while other differences still fail', () => {
+    const comment = { author: '作者', date: '', content: '正文' };
+    const expected: Post = { ...baseline, floor_list: [
+        { index: 1, comment: { ...comment, ip_location: '辽宁' } },
+        { index: 2, comment: { ...comment, ip_location: '北京' } },
+        { index: 3, comment },
+    ] };
+    const actual = structuredClone(expected);
+    actual.floor_list[0].comment.ip_location = '广东';
+    delete actual.floor_list[1].comment.ip_location;
+    actual.floor_list[2].comment.ip_location = '上海';
+    const changes = compare_posts(expected, actual);
+    const report = live_regression_report(expected, actual);
+    assert.equal(changes.length, 3);
+    assert.deepEqual(report.ip_location_counts, { expected: 2, actual: 2 });
+    assert.deepEqual(report.accepted_ip_location_differences, changes);
+    assert.deepEqual(report.strict_differences, changes);
+    assert.deepEqual(report.differences, []);
+    assert.deepEqual(live_regression_report(expected, actual, { strict: true }).differences, changes);
+    assert.deepEqual(regression_report(expected, actual).differences, changes);
+    actual.floor_list[0].comment.author = '另一位作者';
+    assert.deepEqual(live_regression_report(expected, actual).differences.map(diff => diff.path), ['$.floor_list[0].comment.author']);
+});
+
+test('live region coverage fails only on a drop from some labeled floors to none', () => {
+    const expected = structuredClone(baseline);
+    for (const floor of expected.floor_list) { delete floor.comment.ip_location; }
+    const absent = structuredClone(expected);
+    assert.equal(live_regression_report(expected, absent).all_ip_locations_lost, false);
+    expected.floor_list[0].comment.ip_location = '北京';
+    for (const value of [undefined, '', '  ']) {
+        absent.floor_list[0].comment.ip_location = value;
+        const report = live_regression_report(expected, absent);
+        assert.deepEqual(report.ip_location_counts, { expected: 1, actual: 0 });
+        assert.equal(report.all_ip_locations_lost, true);
+        assert.deepEqual(report.differences.map(diff => diff.path), ['$.floor_list[0].comment.ip_location']);
+        assert.deepEqual(report.accepted_ip_location_differences, []);
+    }
+    absent.floor_list[1].comment.ip_location = '广东';
+    assert.deepEqual(live_regression_report(expected, absent).differences, []);
 });
 
 test('reference JSON stays unchanged; image mapping round trip preserves every field', () => {

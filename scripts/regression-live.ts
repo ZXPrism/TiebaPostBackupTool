@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { data_dir, config } from '../src/service/config';
 import { create_runner } from '../src/service/worker';
-import { regression_report } from '../src/shared/regression';
+import { live_regression_report } from '../src/shared/regression';
 import { parse_post_url, type Job } from '../src/service/model';
 import type { Post } from '../src/shared/types';
 
@@ -12,17 +12,8 @@ if (args.some(arg => arg.startsWith('--') && !['--normalize-images', '--strict']
     || args.filter(arg => !arg.startsWith('--')).length > 1) {
     throw new Error('用法: npm run regression:live -- [tests/regression/post.json] [--normalize-images] [--strict]');
 }
-const baseline_path = args.find(arg => !arg.startsWith('--'));
-const baseline = JSON.parse(await readFile(baseline_path ?? 'tests/regression/post.json', 'utf8')) as Post;
-if (!baseline_path) {
-    // Tieba updates author regions on existing floors. Keep the recorded fixture intact.
-    const locations: Record<string, string> = JSON.parse(await readFile('tests/regression/live-ip-locations.json', 'utf8'));
-    for (const [index, location] of Object.entries(locations)) {
-        const floor = baseline.floor_list.find(floor => floor.index === Number(index));
-        if (!floor) { throw new Error(`回归基线缺少第 ${index} 楼`); }
-        floor.comment.ip_location = location;
-    }
-}
+const baseline_path = args.find(arg => !arg.startsWith('--')) ?? 'tests/regression/post.json';
+const baseline = JSON.parse(await readFile(baseline_path, 'utf8')) as Post;
 const post = parse_post_url(String(baseline.id));
 const now = new Date().toISOString();
 const id = randomUUID();
@@ -43,15 +34,17 @@ try {
         console.log(progress.stage, progress.total ? `${progress.current}/${progress.total}` : '');
     }, controller.signal);
     const actual = JSON.parse(await readFile(join(directory, 'post.json'), 'utf8')) as Post;
-    const report = regression_report(baseline, actual, { normalize_images: args.includes('--normalize-images'), strict: args.includes('--strict') });
+    const report = live_regression_report(baseline, actual, { normalize_images: args.includes('--normalize-images'), strict: args.includes('--strict') });
     const { differences } = report;
     await writeFile(join(directory, 'diff.json'), JSON.stringify(differences, null, 2));
     await writeFile(join(directory, 'regression.json'), JSON.stringify(report, null, 2));
     console.log(`严格差异 ${report.strict_differences.length} 处；接受正文连续空格差异 ${report.accepted_space_differences.length} 处`);
     console.log(`接受备份时间差异 ${report.accepted_backup_date_differences.length} 处（详见 regression.json）`);
     console.log(`接受 URL 时间参数差异 ${report.accepted_url_time_differences.length} 处（详见 regression.json）`);
+    console.log(`含 IP 属地的楼层：基线 ${report.ip_location_counts.expected} 楼，本次 ${report.ip_location_counts.actual} 楼；接受属地差异 ${report.accepted_ip_location_differences.length} 处`);
     console.log(`采集结果与差异报告: ${directory}`);
-    if (differences.length || result.warnings.length) {
+    if (report.all_ip_locations_lost) { console.error('基线中有 IP 属地，本次所有楼层均缺少 IP 属地。'); }
+    if (report.all_ip_locations_lost || differences.length || result.warnings.length) {
         console.error(`回归未通过: ${differences.length} 处 JSON 差异，${result.warnings.length} 项采集警告`);
         process.exitCode = 1;
     } else { console.log('真实采集回归通过：所有字段符合比较规则，图片下载无失败。'); }
