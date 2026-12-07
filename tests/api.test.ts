@@ -361,6 +361,17 @@ test('legacy proxied images recover the supplied original when origin_src is mis
     }
 });
 
+test('legacy scheme-relative original images resolve to HTTPS directly and through the Tieba proxy', () => {
+    // Thread 4405482138, floor 65, reply 103171356375.
+    const original = '//tb2.bdstatic.com/tb/editor/images/face/i_f25.png?t=20140803';
+    const image = { type: 3, bsize: '30,30' };
+    const expected = `<img class="BDE_Image" src="https:${original}" width="30" height="30">`;
+    assert.equal(render_api_content([{ ...image, origin_src: original }]), expected);
+    assert.equal(render_api_content([{ ...image, big_cdn_src: `//c.tieba.baidu.com/c/p/img?src=${original}&first_gif=0` }]), expected);
+    assert.throws(() => render_api_content([{ ...image, origin_src: '/images/unknown.png' }]));
+    assert.throws(() => render_api_content([{ ...image, big_cdn_src: `//example.com/c/p/img?src=${original}` }]));
+});
+
 test('recorded meme image preserves the body source and dimensions in floors and nested replies', async () => {
     const { content } = JSON.parse(await readFile('tests/regression/api-meme-content.json', 'utf8'));
     const item = content[0];

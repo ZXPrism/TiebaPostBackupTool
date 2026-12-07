@@ -71,10 +71,14 @@ function at_reply<T>(raw: RecordValue, floor: RecordValue, parse: () => T): T {
 }
 
 const escape = (value: string): string => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] || char);
-function link(value: unknown, field: string): string {
-    const url = new URL(text(value, field));
+function http_url(value: unknown, field: string): URL {
+    const address = text(value, field);
+    const url = new URL(address.startsWith('//') ? 'https:' + address : address);
     if (!['https:', 'http:'].includes(url.protocol)) { throw new Error(`接口字段 ${field} 不是 HTTP(S) 地址`); }
-    return escape(url.href);
+    return url;
+}
+function link(value: unknown, field: string): string {
+    return escape(http_url(value, field).href);
 }
 
 function original_image(item: RecordValue): string {
@@ -83,8 +87,8 @@ function original_image(item: RecordValue): string {
     }
     // Some legacy images omit origin_src but retain it in the mobile proxy URL.
     // Use the supplied original, preserving GIF animation instead of a proxy thumbnail.
-    const proxy = new URL(text(item.big_cdn_src, 'content.big_cdn_src'));
-    if (!['http:', 'https:'].includes(proxy.protocol) || proxy.hostname !== 'c.tieba.baidu.com'
+    const proxy = http_url(item.big_cdn_src, 'content.big_cdn_src');
+    if (proxy.hostname !== 'c.tieba.baidu.com'
         || proxy.pathname !== '/c/p/img' || proxy.port || proxy.username || proxy.password) {
         throw new Error('接口图片缺少 origin_src，且 big_cdn_src 不是已知的贴吧图片代理地址');
     }
