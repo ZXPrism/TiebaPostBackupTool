@@ -1273,12 +1273,14 @@ test('unavailable post failure survives reload and stays distinct from generic f
     assert.equal(job.failure_reason, 'post_unavailable');
     assert.equal(requests, 1);
     let advance: ((value: Progress) => Promise<void>) | undefined;
-    let release = () => undefined as void;
+    let release_other!: () => void, release_retry!: () => void;
+    const hold_other = new Promise<void>(resolve => { release_other = resolve; });
+    const hold_retry = new Promise<void>(resolve => { release_retry = resolve; });
     queue = new JobQueue(root, async (job, _directory, progress) => {
         if (job.post_id === 1234) {
             advance = progress;
-            await new Promise<void>(resolve => { release = resolve; });
-        }
+            await hold_retry;
+        } else { await hold_other; }
         throw new Error('private transport diagnostics');
     });
     await queue.initialize();
@@ -1297,12 +1299,25 @@ test('unavailable post failure survives reload and stays distinct from generic f
             assert(!JSON.stringify(data).includes('error_code'));
         }
         const other = await queue.submit('5678');
+        await wait_until(() => other.status === 'running', 'another post to occupy the worker');
+        const origin = `http://127.0.0.1:${address.port}`;
+        const submission = await fetch(origin + '/api/jobs', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: '1234' }) });
+        assert.equal(submission.status, 202);
+        const queued: PostBackups = await submission.json();
+        assert.equal(queued.active?.status, 'queued');
+        const poll = await (await fetch(`${origin}/api/posts?url=1234&watch=${queued.active.id}`)).json();
+        for (const update of [queued, poll]) {
+            assert.deepEqual(update.active, queued.active);
+            assert.equal(update.last_attempt_failed, false, 'A queued retry must clear the stale failure banner');
+            assert.equal(update.failure_reason, undefined);
+        }
+        release_other();
         await wait_for_job(other);
         const data = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=5678`)).json();
         assert.equal(data.last_attempt_failed, true);
         assert.equal(data.failure_reason, undefined);
         assert(!JSON.stringify(data).includes('private'));
-        await queue.submit('1234');
         await wait_until(() => Boolean(advance), 'the retry to start');
         assert(advance);
         const checking = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=1234`)).json();
@@ -1316,7 +1331,8 @@ test('unavailable post failure survives reload and stays distinct from generic f
         assert.equal(collecting.failure_reason, undefined);
         assert.equal(collecting.active.progress.current, 1);
     } finally {
-        release();
+        release_other();
+        release_retry();
         await queue.close();
         server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));

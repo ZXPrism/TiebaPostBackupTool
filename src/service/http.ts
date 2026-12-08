@@ -17,7 +17,7 @@ function post_backups(queue: JobQueue, post: { id: number; url: string }, watch?
     const jobs = queue.for_post(post.id);
     const active = jobs.find(job => job.status === 'queued' || job.status === 'running');
     const status = active ? { id: active.id, ...active_backup(active) } : undefined;
-    const checking = status?.phase === 'floors' && !status.progress?.current;
+    const checking = status?.status === 'running' && status.phase === 'floors' && !status.progress?.current;
     const previous = !active ? jobs[0] : checking ? jobs.find(job => job !== active) : undefined;
     const update = { post_id: post.id, url: post.url, active: status,
         last_attempt_failed: previous?.status === 'failed',
