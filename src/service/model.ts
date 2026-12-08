@@ -14,7 +14,6 @@ export interface Job {
     updated_at: string;
     progress: Progress;
     phase_timing?: { phase: ActiveBackup['phase']; started_at: number; initial_current: number };
-    warnings: string[];
     error?: string;
     failure_reason?: 'post_unavailable' | 'disk_space' | 'traffic_limit' | 'traffic_unavailable';
     filename?: string;

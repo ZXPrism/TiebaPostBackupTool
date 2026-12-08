@@ -78,7 +78,6 @@ test('recorded API responses: cursor pages, nested pages, complete content and s
     }
     assert.deepEqual(actual, expected);
     assert.deepEqual(regression_report(baseline, actual).differences, compare_posts(recorded, expected));
-    assert.equal(result.warnings.length, 0);
     assert.equal(actual.comment_cnt, baseline.comment_cnt);
 });
 
@@ -526,7 +525,6 @@ test('unavailable original emoticon preserves text and reports its source once p
     const post = finalize_post(result.metadata, result.floors);
     assert.equal(post.floor_list[0].comment.content, '哦，长知识了[好运]');
     assert.equal(post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0].content, '哦，长知识了[好运]');
-    assert.equal(result.warnings.length, 0, 'A verified missing original is not an incomplete backup');
     assert.equal(result.notes.length, 2, 'Early validation must not duplicate notes');
     assert.match(result.notes[0], /^第 1 楼:/);
     assert.match(result.notes[1], /^第 21 楼: 楼中楼回复 \d+:/);
@@ -578,7 +576,6 @@ test('recorded search keywords retain only text and order in floors and nested r
     assert.equal(post.floor_list[0].comment.content, html);
     assert.equal(post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0].content, html);
     assert(!Object.keys(post.image_map || {}).includes(content[0].src), 'Search decoration is not a content image');
-    assert.deepEqual(result.warnings, []);
     assert.equal(render_api_content([{ type: 40, text: '<b>&', link: 'https://tieba.baidu.com/?a=1&b=2' }]),
         '&lt;b&gt;&amp;');
     assert.equal(render_api_content([{ type: 40, text: '关键词', link: 'javascript:alert(1)' }]), '关键词');
@@ -637,7 +634,6 @@ test('API accepts changing page and reply totals while keeping the initial threa
             assert.equal(result.floors.length, 28);
             assert.equal(result.floors.flatMap(f => f.sub_comment_list || []).length, 36);
             assert.equal(result.metadata.page_cnt, 2);
-            assert.deepEqual(result.warnings, []);
         }
     }
 });
@@ -660,7 +656,6 @@ test('API accepts edits, overlapping pages and new floors without replacing coll
     assert.equal(result.floors.find(f => f.index === Number(overlap.floor))?.comment.content, original_content);
     assert.equal(result.floors.find(f => f.index === Number(second[1].floor))?.comment.content, 'edited before collection');
     assert.equal(result.floors.at(-1)?.comment.content, 'new floor');
-    assert.deepEqual(result.warnings, []);
 });
 
 test('API accepts a final page emptied by deletions', async () => {
@@ -670,7 +665,6 @@ test('API accepts a final page emptied by deletions', async () => {
     const result = await collect_api(baseline.id, request, progress, signal);
     assert.equal(calls.length, 2);
     assert.equal(result.floors.length, 15);
-    assert.deepEqual(result.warnings, []);
 });
 
 test('API follows nested pagination despite additions, deletions and overlapping replies', async () => {
@@ -702,7 +696,6 @@ test('API follows nested pagination despite additions, deletions and overlapping
         assert.equal(calls.length, scenario === 'empty' ? 4 : 5);
         if (scenario === 'added') { assert.equal(replies.at(-1)?.content, 'new reply'); }
         if (scenario === 'overlap') { assert.equal(replies[9].content, original_content); }
-        assert.deepEqual(result.warnings, []);
     }
 });
 
@@ -759,8 +752,8 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
         } },
     } as unknown as HttpSession;
     let image_count = 0, active_images = 0, peak_images = 0;
-    const download = async function* (_context: HttpSession, _url: string, _post: string, before?: () => Promise<void>) {
-        await before?.();
+    const download = async function* (_context: HttpSession, _url: string, _post: string, before: () => Promise<void>) {
+        await before();
         image_count++;
         peak_images = Math.max(peak_images, ++active_images);
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -811,7 +804,7 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
 
     let attempts = 0;
     const runner = create_runner(async function* (_context, _url, _post, before) {
-        await before?.(); attempts++;
+        await before(); attempts++;
         // Other requests may already be in flight when the error and file cleanup finish.
         await new Promise(resolve => setTimeout(resolve, 25));
         yield await Promise.reject(new Error('HTTP 429'));
@@ -841,10 +834,11 @@ test('verified unavailable original produces a complete job with a note in the a
         const job = await queue.submit(String(baseline.id));
         await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error || 'Job did not complete');
-        assert.deepEqual(job.warnings, []);
         const files = await read_tar_entries(join(root, job.id, 'backup.tar'));
         const report = JSON.parse(files.get('report.json')?.toString() || '');
-        assert.deepEqual(report.warnings, []);
+        assert(!Object.hasOwn(report, 'warnings'));
+        const saved = JSON.parse(await readFile(join(root, job.id, 'job.json'), 'utf8'));
+        assert(!Object.hasOwn(saved, 'warnings'));
         assert.equal(report.notes.length, 1);
         assert(report.notes[0].includes(source.web_image_url));
     } finally { await queue.close(); }
@@ -1131,7 +1125,7 @@ test('native HTTP backend backs up fixtures and scopes the environment cookie', 
         const runner = create_runner(undefined,
             new RequestPacer(0), new RequestPacer(0), signal => open_http_session(signal, send));
         const job = { id: 'native', post_id: baseline.id, url: `https://tieba.baidu.com/p/${baseline.id}`,
-            status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' }, warnings: [] };
+            status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' } };
         await runner(job, root, progress, signal);
         const post = JSON.parse(await readFile(join(root, 'post.json'), 'utf8')) as Post;
         assert.equal(post.floor_list.length, 28);
@@ -1394,7 +1388,6 @@ test('unlocated fold summary is logged once and the full worker completes nested
         await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error || 'Job did not complete');
         await queue.close();
-        assert.deepEqual(job.warnings, [], 'A diagnostic log must not mark the backup partial');
         assert.equal(calls.length, 5, 'Continue all nested pages without extra requests');
         const post = JSON.parse(await readFile(join(root, job.id, 'post.json'), 'utf8')) as Post;
         assert.deepEqual(post.floor_list.map(f => f.index), baseline.floor_list.map(f => f.index));
@@ -1478,7 +1471,6 @@ test('folded floors with visible bodies are collected normally, including the ob
         const floor = result.floors.find(f => f.index === Number(post.floor));
         assert(floor);
         assert.equal(floor.comment.content, render_api_content(post.content));
-        assert.deepEqual(result.warnings, []);
         assert.equal(result.floors.length, baseline.floor_list.length);
     }
 });
@@ -1496,7 +1488,6 @@ test('empty content uses a bold placeholder, including folded floors, without hi
         assert.equal(result.notes.length, 1);
         assert.match(result.notes[0], /^第 1 楼: 接口未返回正文/);
         assert.equal(locations.length, 1);
-        assert.deepEqual(result.warnings, []);
     }
     for (const invalid of [{}, false, 0, 'nonempty', [{ type: 99 }]]) {
         assert.throws(() => render_api_content(invalid));
@@ -1547,7 +1538,6 @@ test('recorded voice reply keeps text in floors and both embedded and paginated 
     assert.equal(result.floors[0].comment.content, '哈喽 你猜我是谁');
     assert.equal(result.floors[0].sub_comment_list?.[0].content, '哈喽 你猜我是谁');
     assert.equal(result.floors.find(f => f.index === 21)?.sub_comment_list?.[0].content, '哈喽 你猜我是谁');
-    assert.deepEqual(result.warnings, []);
 });
 
 test('floor, embedded reply and paginated reply content are rendered once on receipt', async () => {
@@ -1581,7 +1571,6 @@ test('obsolete Flash players are ignored without losing adjacent text or accepti
     (records[0].response.first_floor as Record<string, unknown>).content = content;
     const result = await collect_api(baseline.id, replay(records).request, progress, signal);
     assert.equal(result.floors[0].comment.content, '水墨丹青 - 李玉刚<br>下一段');
-    assert.deepEqual(result.warnings, []);
 });
 
 test('image body interruptions retry through the image pacer, stop after three retries, and preserve cancellation', async t => {
@@ -1629,13 +1618,12 @@ test('image body interruptions retry through the image pacer, stop after three r
             };
             const root = await temp_directory(t, 'tieba-image-retry-');
             const job = { id: 'image-retry', post_id: baseline.id, url: `https://tieba.baidu.com/p/${baseline.id}`,
-                status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' }, warnings: [] };
+                status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' } };
             const runner = create_runner(undefined, new RequestPacer(0), image_pacer,
                 signal => open_http_session(signal, send));
             const pending = runner(job, root, progress, controller.signal, async (_level, event, detail) => { logs.push({ event, detail }); });
             if (scenario === 'recover') {
-                const result = await pending;
-                assert.deepEqual(result.warnings, []);
+                await pending;
                 const archive = await readFile(join(root, 'backup.tar'));
                 assert(archive.includes(Buffer.from('complete-image-bytes')));
                 assert(!archive.includes(Buffer.from('truncated-image-bytes')));
@@ -1687,7 +1675,7 @@ test('worker waits for concurrent writes and cleans image files on download fail
             } finally { active--; }
         }, new RequestPacer(0), new RequestPacer(0), async () => context);
         const job = { id: 'cleanup', post_id: baseline.id, url: `https://tieba.baidu.com/p/${baseline.id}`,
-            status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' }, warnings: [] };
+            status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' } };
         await assert.rejects(runner(job, root, async value => {
             if (value.stage === '打包文件') { controller.abort(new Error('cancel packing')); }
         }, controller.signal), scenario === 'failure' ? /image failed/ : /cancel packing/);

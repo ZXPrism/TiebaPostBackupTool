@@ -352,10 +352,6 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
                 html += '<img class="sub-avatar" loading="lazy" decoding="async" width="30" height="30" src="./images/' + escapeText(comment.avatar_url) + '" alt="">';
             }
 
-            // Debug logging
-            if (!comment.author || comment.author === 'Unknown') {
-            }
-
             // Author with fallback for missing names, as link if homepage exists
             const author_name = comment.author || '未知用户';
             if (comment.homepage_url) {

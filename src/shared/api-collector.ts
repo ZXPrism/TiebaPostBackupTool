@@ -7,7 +7,6 @@ export type ApiRequest = (path: ApiPath, parameters: Record<string, string>) => 
 export interface Collection {
     metadata: Omit<Post, 'floor_list' | 'image_map'>;
     floors: Floor[];
-    warnings: string[];
     notes: string[];
 }
 export interface EmptyContentLocation {
@@ -295,7 +294,6 @@ export async function collect_api(
     const collected_floors: RenderedFloor[] = [];
     const pinned_floors: RenderedFloor[] = [];
     const seen = new Set<number>();
-    const warnings: string[] = [];
     const notes: string[] = [];
     const empty_reported = new Set<string>();
     const report_empty = async (raw: RecordValue, parent: RecordValue) => {
@@ -517,5 +515,5 @@ export async function collect_api(
     }
     collection.replies = { current: completed_replies, total: completed_replies, complete: true };
     await report({ stage: '内容采集完成' });
-    return { metadata, floors, warnings, notes };
+    return { metadata, floors, notes };
 }

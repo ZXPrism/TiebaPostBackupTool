@@ -140,7 +140,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     const runner = async (_job: unknown, directory: string) => {
         await writeFile(join(directory, 'backup.tar'), 'archive');
         await writeFile(join(directory, 'post.json'), post);
-        return { filename: 'backup.tar', floor_count: 28, image_count: 20, warnings: [] };
+        return { filename: 'backup.tar', floor_count: 28, image_count: 20 };
     };
     const queue = new JobQueue(directory, runner, storage);
     await queue.initialize();
@@ -152,14 +152,19 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     assert(record.archive);
     await assert.rejects(access(join(directory, job.id, 'backup.tar')));
     await access(join(directory, job.id, 'post.json'));
+    // Older workers published partial archives when an image download failed.
+    await writeFile(join(directory, job.id, 'job.json'), JSON.stringify({ ...record, status: 'partial', warnings: ['图片下载失败'] }));
     const restored = new JobQueue(directory, runner, storage);
     await restored.initialize();
     const server = create_app(restored, '/tpbt');
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     assert(address && typeof address !== 'string');
-    const endpoint = `http://127.0.0.1:${address.port}/tpbt/api/jobs/${job.id}`;
+    const api = `http://127.0.0.1:${address.port}/tpbt/api`;
+    const endpoint = `${api}/jobs/${job.id}`;
     try {
+        const history = await (await fetch(`${api}/posts?url=${job.post_id}`)).json();
+        assert.equal(history.backups[0].partial, true);
         const snapshot = await (await fetch(endpoint + '/snapshot')).json();
         assert.equal(snapshot.floors.length, 5);
         const response = await fetch(endpoint + '/download', { redirect: 'manual', headers: { 'Accept-Encoding': 'gzip' } });
@@ -187,7 +192,7 @@ test('a final write failure rolls back the verified archive and retains the loca
     const queue = new JobQueue(directory, async (_job, dir) => {
         await writeFile(join(dir, 'backup.tar'), 'archive');
         await mkdir(join(dir, 'job.json.tmp'));
-        return { filename: 'backup.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: 'backup.tar', floor_count: 1, image_count: 0 };
     }, {
         async publish() { return archive; },
         async discard(archive) { discarded.push(archive); },

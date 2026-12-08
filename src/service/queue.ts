@@ -113,7 +113,7 @@ export class JobQueue {
         const now = new Date().toISOString();
         const job: Job = {
             id: randomUUID(), post_id: post.id, url: post.url, status: 'queued',
-            created_at: now, updated_at: now, progress: { stage: '排队中' }, warnings: [],
+            created_at: now, updated_at: now, progress: { stage: '排队中' },
         };
         const admission = this.enqueue(job);
         this.admissions.set(post.id, admission);
@@ -206,8 +206,7 @@ export class JobQueue {
                     await this.log('info', 'archive_upload_verified', {}, job.id);
                 }
                 controller.signal.throwIfAborted();
-                const status = result.warnings.length ? 'partial' : 'complete';
-                terminal = { ...job, ...result, archive, status, progress: { stage: status === 'partial' ? '部分完成' : '备份完成' } };
+                terminal = { ...job, ...result, archive, status: 'complete', progress: { stage: '备份完成' } };
             } catch (error) {
                 const reason = controller.signal.aborted ? controller.signal.reason : error;
                 const failure_reason = reason instanceof PostUnavailableError ? 'post_unavailable' : reason instanceof DiskSpaceError ? 'disk_space'
@@ -229,9 +228,7 @@ export class JobQueue {
                     catch (error) { await this.log('error', 'archive_cleanup_failed', error, job.id); }
                 }
             }
-            if (job.status !== 'failed') {
-                await this.log(job.status === 'partial' ? 'warn' : 'info', job.status, terminal, job.id);
-            }
+            if (terminal.status === 'complete') { await this.log('info', 'complete', terminal, job.id); }
             if (job.archive) {
                 try { await remove_local_archive(this.directory(job.id)); }
                 catch (error) { await this.log('warn', 'local_archive_cleanup_failed', error, job.id); }

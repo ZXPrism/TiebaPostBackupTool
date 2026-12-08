@@ -164,9 +164,12 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
             '/style.css': ['src/service/web/style.css', 'text/css; charset=utf-8'],
         };
         const asset = assets[path];
-        if (request.method !== 'GET' || !asset) { json(response, 404, { error: '页面不存在' }); return; }
+        if (!asset || (request.method !== 'GET' && request.method !== 'HEAD')) { json(response, 404, { error: '页面不存在' }); return; }
+        const file = join(project_dir, asset[0]);
+        const content = request.method === 'GET' ? await readFile(file) : undefined;
+        response.setHeader('Content-Length', content?.byteLength ?? (await stat(file)).size);
         response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
         response.setHeader('Content-Type', asset[1]);
-        response.end(await readFile(join(project_dir, asset[0])));
+        response.end(content);
     }
 }

@@ -164,7 +164,7 @@ function render_active(active?: ActiveBackup): void {
         return;
     }
     // No progress bars until the first page has actually been collected.
-    if (active.phase === 'floors' && !active.progress?.current) {
+    if (active.status === 'queued' || (active.phase === 'floors' && !active.progress?.current)) {
         container.replaceChildren(node('h3', active.status === 'queued' ? '已进入队列，等待备份' : '正在检查贴子…'));
         progress_view = undefined;
         return;
@@ -194,8 +194,7 @@ function render_active(active?: ActiveBackup): void {
         container.append(estimate);
         progress_view = { heading, bars, estimate };
     }
-    progress_view.heading.textContent = active.status === 'queued' ? '已进入队列，等待备份'
-        : { floors: '正在采集贴子', replies: '正在采集楼中楼', images: '正在保存图片', packaging: '正在整理备份', uploading: '正在上传备份' }[active.phase];
+    progress_view.heading.textContent = { floors: '正在采集贴子', replies: '正在采集楼中楼', images: '正在保存图片', packaging: '正在整理备份', uploading: '正在上传备份' }[active.phase];
     const bars = progress_view.bars;
     const update = (index: number, count?: ProgressCount) => {
         const { bar, fill } = bars[index];
@@ -214,14 +213,13 @@ function render_active(active?: ActiveBackup): void {
     bars[1].label.textContent = label;
     bars[1].bar.setAttribute('aria-label', label);
     const count = active.progress;
-    bars[1].detail.textContent = active.status === 'queued' ? '等待采集'
-        : !count ? '处理中…' : active.phase === 'uploading' && count.total !== undefined
+    bars[1].detail.textContent = !count ? '处理中…' : active.phase === 'uploading' && count.total !== undefined
         ? `${(count.current / 1048576).toFixed(1)} / ${(count.total / 1048576).toFixed(1)} MB${count.complete ? ' · 已完成' : ''}`
         : count.total === undefined ? `已处理 ${count.current} ${unit}，总量待确认`
         : `${count.current} / ${count.complete || ['images', 'uploading'].includes(active.phase) ? '' : '约 '}${count.total} ${unit}${count.complete ? ' · 已完成' : ''}`;
-    update(1, active.status === 'queued' ? { current: 0, total: 1, complete: false } : count);
+    update(1, count);
     const seconds = active.remaining_seconds;
-    progress_view.estimate.hidden = active.status === 'queued' || count?.complete === true;
+    progress_view.estimate.hidden = count?.complete === true;
     progress_view.estimate.textContent = `本阶段预计剩余：${seconds === undefined
         ? active.phase === 'packaging' ? '暂无法估算' : '估算中…'
         : format_remaining_time(seconds)}`;

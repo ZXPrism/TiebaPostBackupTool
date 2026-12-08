@@ -21,7 +21,7 @@ const directory = join(data_dir, 'regression', id);
 await mkdir(directory, { recursive: true });
 const job: Job = {
     id, post_id: post.id, url: post.url, status: 'running',
-    created_at: now, updated_at: now, progress: { stage: '开始回归' }, warnings: [],
+    created_at: now, updated_at: now, progress: { stage: '开始回归' },
 };
 const controller = new AbortController();
 const timer = setTimeout(() => controller.abort(new Error(`回归运行超过 ${config.job_timeout_ms / 60000} 分钟，已中止`)), config.job_timeout_ms);
@@ -30,7 +30,7 @@ process.once('SIGINT', interrupt);
 process.once('SIGTERM', interrupt);
 try {
     console.log('采集后端: API');
-    const result = await create_runner()(job, directory, async progress => {
+    await create_runner()(job, directory, async progress => {
         console.log(progress.stage, progress.total ? `${progress.current}/${progress.total}` : '');
     }, controller.signal);
     const actual = JSON.parse(await readFile(join(directory, 'post.json'), 'utf8')) as Post;
@@ -44,8 +44,8 @@ try {
     console.log(`含 IP 属地的楼层：基线 ${report.ip_location_counts.expected} 楼，本次 ${report.ip_location_counts.actual} 楼；接受属地差异 ${report.accepted_ip_location_differences.length} 处`);
     console.log(`采集结果与差异报告: ${directory}`);
     if (report.all_ip_locations_lost) { console.error('基线中有 IP 属地，本次所有楼层均缺少 IP 属地。'); }
-    if (report.all_ip_locations_lost || differences.length || result.warnings.length) {
-        console.error(`回归未通过: ${differences.length} 处 JSON 差异，${result.warnings.length} 项采集警告`);
+    if (report.all_ip_locations_lost || differences.length) {
+        console.error(`回归未通过: ${differences.length} 处 JSON 差异`);
         process.exitCode = 1;
     } else { console.log('真实采集回归通过：所有字段符合比较规则，图片下载无失败。'); }
 } finally {

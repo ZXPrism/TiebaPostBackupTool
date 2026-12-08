@@ -159,7 +159,7 @@ test('quota blocks dispatch and every download route while current work and prev
     const queue = new JobQueue(root, async (_job, directory) => {
         calls++; started(); await hold;
         await writeFile(join(directory, 'post.json'), await readFile('tests/regression/post.json'));
-        return { filename: 'backup.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: 'backup.tar', floor_count: 1, image_count: 0 };
     }, storage);
     await queue.initialize();
     const server = create_app(queue);
@@ -210,7 +210,7 @@ test('awaiting the traffic check cannot bypass pending-job deduplication or queu
     let release!: () => void;
     const hold = new Promise<void>(resolve => { release = resolve; });
     const queue = new JobQueue(root, async () => {
-        await hold; return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
+        await hold; return { filename: 'test.tar', floor_count: 1, image_count: 0 };
     }, { traffic: { async check() { await new Promise(resolve => setTimeout(resolve, 5)); }, expires_seconds: async value => value },
         async publish() { return { bucket: 'test', region: 'test', prefix: 'test' }; }, async discard() {}, async url() { return ''; } });
     try {
@@ -229,7 +229,7 @@ test('an admitted job stays queued through a transient Monitor outage and runs o
     let recovered = false;
     const queue = new JobQueue(root, async () => {
         runs++;
-        return { filename: 'backup.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: 'backup.tar', floor_count: 1, image_count: 0 };
     }, {
         traffic: { async check() {
             if (++checks > 1 && !recovered) { throw new TrafficUnavailableError(5); }

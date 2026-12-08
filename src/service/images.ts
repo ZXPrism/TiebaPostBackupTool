@@ -56,12 +56,12 @@ export async function save_images(post: Post, directory: string,
             await progress(++completed, entries.length);
             return image;
         }));
-        const failure = results.find(result => result.status === 'rejected');
-        if (failure?.status === 'rejected') { throw failure.reason; }
-        for (let index = 0; index < batch.length; index++) {
-            const result = results[index];
-            if (result.status !== 'fulfilled') { continue; }
-            const image = result.value, name = batch[index][1];
+        const saved = results.map(result => {
+            if (result.status === 'rejected') { throw result.reason; }
+            return result.value;
+        });
+        for (const [index, image] of saved.entries()) {
+            const name = batch[index][1];
             const existing = hashes.get(image.sha256);
             aliases.set(name, existing || name);
             if (existing) { await rm(image.path); }

@@ -25,7 +25,7 @@ const baseline = JSON.parse(bytes.toString()) as Post;
 
 test('phase time estimates survive serialization and include stalls, retries and changing totals', () => {
     const job: Job = { id: 'timing', post_id: 123, url: 'https://tieba.baidu.com/p/123', status: 'running',
-        created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), progress: { stage: '排队中' }, warnings: [] };
+        created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), progress: { stage: '排队中' } };
     const pages = (current: number, total = 100) => ({ stage: '采集贴子',
         collection: { pages: { current, total, complete: false } } });
     // Time spent queued is not counted as processing time.
@@ -61,7 +61,7 @@ test('phase time estimates survive serialization and include stalls, retries and
 
 test('phase estimates handle missing samples, unknown totals, empty work and counter or clock resets', () => {
     const job: Job = { id: 'timing', post_id: 123, url: 'https://tieba.baidu.com/p/123', status: 'queued',
-        created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), progress: { stage: '排队中' }, warnings: [] };
+        created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), progress: { stage: '排队中' } };
     assert.equal(active_backup(job, 60000).remaining_seconds, undefined);
     job.status = 'running';
     job.progress = { stage: '下载图片', current: 10, total: 20 };
@@ -374,7 +374,7 @@ test('queue serializes jobs, deduplicates pending posts, persists and recovers i
         await progress({ stage: 'testing' });
         await new Promise(resolve => setTimeout(resolve, 30));
         active--;
-        return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
     });
     await queue.initialize();
     const first = await queue.submit('123');
@@ -402,7 +402,7 @@ test('an initial save reserves capacity but an active drain cannot run or expose
     const queue = new JobQueue(root, async job => {
         runs.push(job.post_id);
         if (job.post_id === 123) { await first_running; }
-        return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
     });
     const original = config.max_pending;
     config.max_pending = 2;
@@ -461,7 +461,7 @@ test('queue keeps progress live and checkpoints phase transitions and long phase
         assert.equal((await persisted()).progress.current, 51);
         await progress({ stage: '打包文件' });
         assert.equal((await persisted()).progress.stage, '打包文件');
-        return { filename: 'test.tar', floor_count: 1, image_count: 100, warnings: [] };
+        return { filename: 'test.tar', floor_count: 1, image_count: 100 };
     });
     await queue.initialize();
     const job = await queue.submit('123');
@@ -483,7 +483,7 @@ test('restart cancels persisted queued jobs without running them and records the
     let runs = 0;
     const queue = new JobQueue(root, async () => {
         runs++;
-        return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
     });
     try {
         await queue.initialize();
@@ -541,7 +541,7 @@ test('disk threshold rejects new submissions and queued work without interruptin
     let calls = 0;
     const queue = new JobQueue(root, async () => {
         calls++; started(); await gate;
-        return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
     });
     try {
         await queue.initialize();
@@ -570,7 +570,7 @@ test('disk threshold rejects new submissions and queued work without interruptin
 
 test('short phases estimate after the first measured progress and show seconds', () => {
     const job: Job = { id: 'short', post_id: 123, url: 'https://tieba.baidu.com/p/123', status: 'running',
-        created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), progress: { stage: '排队中' }, warnings: [] };
+        created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), progress: { stage: '排队中' } };
     record_progress(job, { stage: '下载图片', current: 0, total: 5 }, 1000);
     assert.equal(active_backup(job, 1000).remaining_seconds, undefined);
     record_progress(job, { stage: '下载图片', current: 1, total: 5 }, 1000);

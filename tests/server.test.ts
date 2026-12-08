@@ -151,7 +151,7 @@ test('a failed final job write exits the service and the next process recovers t
     await writeFile(preload, `import { JobQueue } from ${JSON.stringify(queue_module)};
         const initialize = JobQueue.prototype.initialize;
         JobQueue.prototype.initialize = function () {
-            this.runner = async () => ({ filename: 'backup.tar', floor_count: 1, image_count: 0, warnings: [] });
+            this.runner = async () => ({ filename: 'backup.tar', floor_count: 1, image_count: 0 });
             return initialize.call(this);
         };
         const save = JobQueue.prototype.save;
@@ -269,7 +269,7 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
             await hold;
             await writeFile(join(directory, 'post.json'), JSON.stringify(post));
             await writeFile(join(directory, 'backup.tar'), 'test archive');
-            return { filename: 'backup.tar', floor_count: 28, image_count: 20, warnings: [] };
+            return { filename: 'backup.tar', floor_count: 28, image_count: 20 };
         });
         await queue.initialize();
         const server = create_app(queue, prefix);
@@ -287,10 +287,23 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
                     assert.equal((await fetch(origin + path)).status, 404);
                 }
             }
-            const html = await (await fetch(base + '/')).text();
-            assert(html.includes('src="./app.js"'));
-            assert(html.includes('href="./style.css"'));
-            for (const asset of ['/app.js', '/style.css']) { assert.equal((await fetch(base + asset)).status, 200); }
+            for (const asset of ['/', '/app.js', '/style.css']) {
+                const get = await fetch(base + asset);
+                const head = await fetch(base + asset, { method: 'HEAD' });
+                assert.equal(get.status, 200);
+                assert.equal(head.status, 200, 'HEAD ' + base + asset);
+                const body = await get.text();
+                assert.equal(await head.text(), '');
+                assert.equal(head.headers.get('content-length'), String(Buffer.byteLength(body)));
+                for (const header of ['content-length', 'content-type', 'content-security-policy']) {
+                    assert.equal(head.headers.get(header), get.headers.get(header));
+                }
+                if (asset === '/') {
+                    assert(body.includes('src="./app.js"'));
+                    assert(body.includes('href="./style.css"'));
+                }
+            }
+            assert.equal((await fetch(base + '/missing.css', { method: 'HEAD' })).status, 404);
             const url = base + '/api/posts?url=' + encodeURIComponent('https://tieba.baidu.com/p/3022463586?pn=1');
             assert.deepEqual((await (await fetch(url)).json()).backups, []);
             const submitted = await fetch(base + '/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ url: String(post.id) }) });

@@ -79,7 +79,7 @@ test('download routes send cached encoded bytes while preserving filenames and c
     const queue = new JobQueue(root, async (_job, directory) => {
         await writeFile(join(directory, 'post.json'), json);
         await writeFile(join(directory, 'backup.tar'), archive);
-        return { filename: '测试备份.tar', floor_count: 1, image_count: 0, warnings: [] };
+        return { filename: '测试备份.tar', floor_count: 1, image_count: 0 };
     });
     await queue.initialize();
     const server = create_app(queue);

@@ -20,16 +20,15 @@ export interface WorkerResult {
     filename: string;
     floor_count: number;
     image_count: number;
-    warnings: string[];
 }
 
 export type Runner = (job: Job, directory: string, progress: (value: Progress) => Promise<void>, signal: AbortSignal, log?: Log) => Promise<WorkerResult>;
 
-async function* fetch_image(context: HttpSession, original: string, post_url: string, before_request?: () => Promise<void>): AsyncGenerator<Uint8Array> {
+async function* fetch_image(context: HttpSession, original: string, post_url: string, before_request: () => Promise<void>): AsyncGenerator<Uint8Array> {
     let url = new URL(original, post_url).href;
     for (let redirects = 0; redirects < 5; redirects++) {
         if (!allowed_url(url)) { throw new Error('图片地址不在允许的域名内'); }
-        await before_request?.();
+        await before_request();
         const response = await context.request.get(url, {
             timeout: config.request_timeout_ms, headers: { Referer: post_url },
         });
@@ -51,7 +50,7 @@ async function* fetch_image(context: HttpSession, original: string, post_url: st
 }
 
 export function create_runner(
-    download: (context: HttpSession, original: string, post_url: string, before_request?: () => Promise<void>) => AsyncIterable<Uint8Array> = fetch_image,
+    download: (context: HttpSession, original: string, post_url: string, before_request: () => Promise<void>) => AsyncIterable<Uint8Array> = fetch_image,
     pacer = new RequestPacer(config.api_request_interval_ms),
     image_pacer = new RequestPacer(config.image_request_interval_ms),
     http_session = open_http_session,
@@ -64,7 +63,7 @@ export function create_runner(
         signal.addEventListener('abort', abort, { once: true });
         try {
             signal.throwIfAborted();
-            const { floors, warnings, notes, metadata } = await collect_api(job.post_id,
+            const { floors, notes, metadata } = await collect_api(job.post_id,
                 create_api_request(context.request, job.url, pacer, signal, log), progress, signal, config.max_api_pages,
                 async location => { await log?.('warn', 'api_content_empty', location); },
                 async summary => { await log?.('warn', 'api_fold_summary_unresolved', { ...summary,
@@ -121,7 +120,7 @@ export function create_runner(
             const files: Record<string, string | ArchiveFile> = {
                 'post.json': { path: post_path, size: (await stat(post_path)).size },
                 'viewer.html': create_viewer_html(post),
-                'report.json': JSON.stringify({ backend: 'api', warnings, notes, floor_count: floors.length, image_count }, null, 2),
+                'report.json': JSON.stringify({ backend: 'api', notes, floor_count: floors.length, image_count }, null, 2),
             };
             for (const [name, file] of Object.entries(saved_images)) { files[`images/${name}`] = file; }
             await write_tar(join(directory, 'backup.tar.tmp'), files, signal);
@@ -133,7 +132,7 @@ export function create_runner(
             return {
                 title: post.title, backup_date: post.backup_date,
                 filename: `${post.tieba_name.replace(/[^\p{L}\p{N}_. -]/gu, '_')}_${post.id}.tar`,
-                floor_count: floors.length, image_count, warnings,
+                floor_count: floors.length, image_count,
             };
         } catch (error) {
             if (signal.aborted) { signal.throwIfAborted(); }
