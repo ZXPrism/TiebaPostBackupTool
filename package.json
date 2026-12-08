@@ -1,6 +1,6 @@
 {
   "name": "tiebapostbackuptool",
-  "version": "3.0.25",
+  "version": "3.0.26",
   "description": "Automatically backup tieba posts in a single click",
   "main": "src/plugin/main.ts",
   "type": "module",
@@ -20,7 +20,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.5",
