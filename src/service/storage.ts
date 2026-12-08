@@ -9,6 +9,7 @@ import { stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { compressed_file, type Representation } from './compression';
 import type { Progress } from './model';
+import { archive_disposition } from './filename';
 
 export interface StoredArchive {
     bucket: string;
@@ -19,7 +20,7 @@ export interface ArchiveStore {
     readonly traffic?: TrafficGate;
     publish(id: string, directory: string, filename: string, progress: (value: Progress) => Promise<void>, signal: AbortSignal): Promise<StoredArchive>;
     discard(archive: StoredArchive): Promise<void>;
-    url(archive: StoredArchive, encoding: Representation, method: 'GET' | 'HEAD'): Promise<string>;
+    url(archive: StoredArchive, encoding: Representation, method: 'GET' | 'HEAD', filename: string): Promise<string>;
 }
 export interface CosConfig { bucket: string; region: string; secret_id: string; secret_key: string }
 export function cos_config(env: NodeJS.ProcessEnv = process.env, settings: ServiceConfig['cos'] = config.cos): CosConfig | undefined {
@@ -85,7 +86,7 @@ export class CosArchiveStore implements ArchiveStore {
                 if (file.size > slice_size) { multipart = params; }
                 params.VersionId = await this.upload({ ...params, Headers: md5 ? { 'Content-MD5': md5 } : undefined, FilePath: file.file, SliceSize: slice_size,
                     ACL: 'private', ContentType: 'application/x-tar', ContentEncoding: file.encoding === 'identity' ? undefined : file.encoding,
-                    ContentDisposition: `attachment; filename="backup.tar"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+                    ContentDisposition: archive_disposition(filename),
                     CacheControl: 'private, no-store',
                     onProgress: value => report(completed + Math.min(file.size, value.loaded)),
                 }, signal);
@@ -162,12 +163,13 @@ export class CosArchiveStore implements ArchiveStore {
         if (errors.length) { throw new Error(errors.join('；')); }
     }
 
-    async url(archive: StoredArchive, encoding: Representation, method: 'GET' | 'HEAD'): Promise<string> {
+    async url(archive: StoredArchive, encoding: Representation, method: 'GET' | 'HEAD', filename: string): Promise<string> {
         const requested = config.cos.signed_url_expires_seconds;
         const expires = this.traffic ? await this.traffic.expires_seconds(requested) : requested;
         return new Promise((resolve, reject) => {
             this.client.getObjectUrl({ Bucket: archive.bucket, Region: archive.region,
-                Key: `${archive.prefix}/${encoding}`, Method: method as COS.GetObjectUrlParams['Method'], Sign: true, Expires: expires, Protocol: 'https:' },
+                Key: `${archive.prefix}/${encoding}`, Method: method as COS.GetObjectUrlParams['Method'], Sign: true, Expires: expires, Protocol: 'https:',
+                Query: { 'response-content-disposition': archive_disposition(filename) } },
             (error, data) => error ? reject(storage_error('生成下载链接', error)) : resolve(data.Url));
         });
     }

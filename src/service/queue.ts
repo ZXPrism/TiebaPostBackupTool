@@ -11,6 +11,7 @@ import type { Runner } from './worker';
 import type { ServiceLogger, LogLevel } from './logging';
 import { remove_local_archive, type ArchiveStore, type StoredArchive } from './storage';
 import { record_progress } from './progress';
+import { archive_filename } from './filename';
 
 export class QueueFullError extends Error {
     constructor() { super('任务队列已满，请稍后再试'); }
@@ -53,6 +54,22 @@ export class JobQueue {
                 job.updated_at = new Date().toISOString();
                 await this.save(job);
                 await this.log('warn', 'interrupted', job.error, job.id);
+            }
+            const id_suffix = `_${job.post_id}.tar`;
+            if (job.status === 'complete' && job.filename.endsWith(id_suffix)) {
+                const prefix = job.filename.slice(0, -id_suffix.length);
+                let filename = job.filename;
+                try {
+                    // Only an underscore can hide a character replaced in the original forum name.
+                    const forum = prefix.includes('_')
+                        ? JSON.parse(await readFile(join(this.directory(job.id), 'post.json'), 'utf8')).tieba_name
+                        : prefix;
+                    filename = archive_filename(forum, job.title);
+                } catch (error) { await this.log('warn', 'archive_name_unavailable', error, job.id); }
+                if (filename !== job.filename) {
+                    job.filename = filename;
+                    await this.save(job);
+                }
             }
             this.jobs.set(job.id, job);
             this.index_job(job);

@@ -94,7 +94,7 @@ test('COS signs GET and HEAD links through the final fraction of a cache window 
     const archive = { ...options, prefix: 'backups/test' };
     await gate.check();
     t.mock.timers.setTime(start + 299001);
-    const urls = await Promise.all([store.url(archive, 'gzip', 'GET'), store.url(archive, 'identity', 'HEAD')]);
+    const urls = await Promise.all([store.url(archive, 'gzip', 'GET', 'test.tar'), store.url(archive, 'identity', 'HEAD', 'test.tar')]);
     assert.equal(calls, 2);
     for (const url of urls) {
         const sign_time = new URL(url).searchParams.get('q-sign-time');
@@ -106,7 +106,7 @@ test('COS signs GET and HEAD links through the final fraction of a cache window 
     }
     t.mock.timers.setTime(Date.now() + 299999);
     usage = 100;
-    await assert.rejects(store.url(archive, 'identity', 'GET'), TrafficLimitError);
+    await assert.rejects(store.url(archive, 'identity', 'GET', 'test.tar'), TrafficLimitError);
     assert.equal(calls, 3);
 });
 

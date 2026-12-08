@@ -762,6 +762,7 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
         const job = await queue.submit(String(baseline.id));
         await wait_for_job(job);
         assert.equal(job.status, 'complete', job.error || 'Job did not complete');
+        assert.equal(job.filename, '铁公鸡大战吧_能玩了！.tar');
         assert.equal(job.floor_count, 28);
         assert.equal(image_count, 24);
         assert.equal(job.image_count, 1, 'Identical downloads are stored only once');

@@ -1,5 +1,6 @@
 import { create_viewer_html } from '../shared/viewer';
 import { write_tar, type ArchiveFile } from './archive';
+import { archive_filename } from './filename';
 import { stat, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { finalize_post } from '../shared/post';
@@ -124,7 +125,7 @@ export function create_runner(
             await compressed_file(join(directory, 'backup.tar'), 'gzip', signal);
             return {
                 title: post.title, backup_date: exported.backup_date,
-                filename: `${post.tieba_name.replace(/[^\p{L}\p{N}_. -]/gu, '_')}_${post.id}.tar`,
+                filename: archive_filename(post.tieba_name, post.title),
                 floor_count: floors.length, image_count,
             };
         } catch (error) {

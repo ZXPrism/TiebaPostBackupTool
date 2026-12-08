@@ -12,6 +12,7 @@ import { parse_post_url } from './model';
 import { active_backup } from './progress';
 import type { PostUpdate } from '../shared/service-contract';
 import { read_snapshot } from './snapshot';
+import { archive_disposition } from './filename';
 
 function post_backups(queue: JobQueue, post: { id: number; url: string }, watch?: string | null): PostUpdate {
     const jobs = queue.for_post(post.id);
@@ -126,7 +127,7 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
                     if (!encoding) { json(response, 406, { error: '不支持请求指定的传输编码' }); return; }
                     if (job.archive && !queue.storage) { json(response, 503, { error: '云存储未配置，暂时无法下载' }); return; }
                     const target = job.archive && queue.storage
-                        ? await queue.storage.url(job.archive, encoding, 'GET')
+                        ? await queue.storage.url(job.archive, encoding, 'GET', job.filename)
                         : `${base_path}/api/jobs/${job.id}/download`;
                     json(response, 200, { url: target }); return;
                 }
@@ -137,18 +138,17 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
                 if (!encoding) { json(response, 406, { error: '不支持请求指定的传输编码，可使用 gzip 或 identity' }); return; }
                 if (!is_json && job.archive) {
                     if (!queue.storage) { json(response, 503, { error: '云存储未配置，暂时无法下载' }); return; }
-                    const target = await queue.storage.url(job.archive, encoding, request.method as 'GET' | 'HEAD');
+                    const target = await queue.storage.url(job.archive, encoding, request.method as 'GET' | 'HEAD', job.filename);
                     response.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
                     response.end(); return;
                 }
                 const sent_file = encoding === 'identity' ? file : await compressed_file(file, encoding);
                 const info = await stat(sent_file);
                 if (encoding !== 'identity') { response.setHeader('Content-Encoding', encoding); }
-                const filename = is_json ? 'post.json' : job.filename;
                 response.writeHead(200, {
                     'Content-Type': is_json ? 'application/json' : 'application/x-tar',
                     'Content-Length': info.size,
-                    'Content-Disposition': `attachment; filename="${is_json ? 'post.json' : 'backup.tar'}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+                    'Content-Disposition': is_json ? "attachment; filename=\"post.json\"; filename*=UTF-8''post.json" : archive_disposition(job.filename),
                     'Cache-Control': 'no-store',
                 });
                 if (request.method === 'HEAD') { response.end(); return; }

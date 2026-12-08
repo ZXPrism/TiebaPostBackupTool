@@ -45,10 +45,17 @@ test('COS uploads private verified representations, signs downloads and preserve
     assert(uploaded.every(value => value.ACL === 'private' && value.ContentDisposition?.includes(encodeURIComponent('测试.tar'))));
     assert((counts.at(-1) ?? 0) > 0);
     const signing = new CosArchiveStore(options);
-    const url = new URL(await signing.url(archive, 'gzip', 'GET'));
-    assert.equal(url.protocol, 'https:');
-    assert.equal(url.pathname, '/backups/test-job/gzip');
-    assert(url.searchParams.has('q-signature'));
+    for (const method of ['GET', 'HEAD'] as const) {
+        for (const encoding of ['identity', 'gzip'] as const) {
+            const url = new URL(await signing.url(archive, encoding, method, "测试吧_It's (100%)！.tar"));
+            assert.equal(url.protocol, 'https:');
+            assert.equal(url.pathname, '/backups/test-job/' + encoding);
+            assert.equal(url.searchParams.get('q-url-param-list'), 'response-content-disposition');
+            assert.equal(url.searchParams.get('response-content-disposition'),
+                'attachment; filename="backup.tar"; filename*=UTF-8\'\'%E6%B5%8B%E8%AF%95%E5%90%A7_It%27s%20%28100%25%29%EF%BC%81.tar');
+            assert(url.searchParams.has('q-signature'));
+        }
+    }
     client.headObject = (() => Promise.resolve({ ETag: '', headers: { 'content-length': '0' } })) as typeof client.headObject;
     await assert.rejects(store.publish('bad', directory, 'backup.tar', async () => {}, new AbortController().signal), /校验失败/);
     assert.deepEqual(deleted, ['backups/bad/identity']);
@@ -128,6 +135,8 @@ test('a failed or aborted multipart gzip upload rolls back both keys and its unf
 test('queue persists COS references before cleanup; snapshots and redirects survive restart; failed upload retains files', async t => {
     const directory = await temp_directory(t, 'tieba-store-');
     const post = JSON.parse(await readFile('tests/regression/post.json', 'utf8')) as ExportedPost;
+    post.tieba_name = '🍊&茶吧';
+    const filename = '🍊&茶吧_能玩了！.tar';
     let fail = false;
     const storage: ArchiveStore = {
         async publish(_id, directory) {
@@ -135,14 +144,17 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
             if (fail) { throw new Error('upload failed'); }
             return { bucket: options.bucket, region: options.region, prefix: 'backups/example' };
         },
-        async url(_archive, encoding, method) { return 'https://example.invalid/' + encoding + '?method=' + method; },
+        async url(_archive, encoding, method, name) {
+            assert.equal(name, filename);
+            return 'https://example.invalid/' + encoding + '?method=' + method;
+        },
         async discard() {},
     };
     const runner = async (_job: unknown, directory: string) => {
         await writeFile(join(directory, 'backup.tar'), 'archive');
         await writeFile(join(directory, 'post.json'), JSON.stringify(post));
         await writeFile(join(directory, 'snapshot.json'), JSON.stringify(create_snapshot(post)));
-        return { title: post.title, backup_date: post.backup_date, filename: 'backup.tar', floor_count: 28, image_count: 20 };
+        return { title: post.title, backup_date: post.backup_date, filename: '__茶吧_3022463586.tar', floor_count: 28, image_count: 20 };
     };
     const queue = create_test_queue(directory, runner, storage);
     await queue.initialize();
@@ -156,6 +168,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     await access(join(directory, job.id, 'post.json'));
     const restored = create_test_queue(directory, runner, storage);
     await restored.initialize();
+    assert.deepEqual(JSON.parse(await readFile(join(directory, job.id, 'job.json'), 'utf8')), { ...record, filename });
     const server = create_app(restored, '/tpbt');
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -165,7 +178,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     try {
         const history = await (await fetch(`${api}/posts?url=${job.post_id}`)).json();
         assert.deepEqual(history.backups, [{ id: job.id, title: post.title, backup_date: post.backup_date,
-            filename: 'backup.tar', floor_count: 28, image_count: 20 }]);
+            filename, floor_count: 28, image_count: 20 }]);
         const snapshot = await (await fetch(endpoint + '/snapshot')).json();
         assert.equal(snapshot.floors.length, 5);
         const response = await fetch(endpoint + '/download', { redirect: 'manual', headers: { 'Accept-Encoding': 'gzip' } });
