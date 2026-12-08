@@ -59,6 +59,7 @@ export function create_api_request(context: HttpClient, post_url: string, pacer:
             throw new RetryableApiError(`${path}: 请求失败，${detail}`);
         };
         const response = await context.post(`https://tieba.baidu.com${path}`, {
+            authenticated: true,
             form: sign_form(parameters),
             headers: { Referer: post_url, 'X-Requested-With': 'XMLHttpRequest' },
             timeout: config.request_timeout_ms,

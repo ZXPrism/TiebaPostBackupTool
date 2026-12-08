@@ -1087,13 +1087,16 @@ test('native HTTP backend backs up fixtures and scopes the environment cookie', 
     const previous = process.env.TIEBA_COOKIE;
     process.env.TIEBA_COOKIE = 'BDUSS=synthetic-secret; BAIDUID=synthetic-id';
     const root = await temp_directory(t, 'tieba-native-');
-    let content_requests = 0, image_requests = 0;
+    let content_requests = 0;
+    const image_requests: string[] = [];
+    const redirected_image = 'https://tieba.baidu.com/fixture-redirected.png';
     const send: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
         const headers = new Headers(init?.headers);
         assert.equal(init?.redirect, 'manual');
         assert(init?.signal);
-        if (url.hostname === 'tieba.baidu.com') {
+        if (init.method === 'POST') {
+            assert.equal(url.origin, 'https://tieba.baidu.com');
             assert.equal(headers.get('cookie'), process.env.TIEBA_COOKIE);
             const form = Object.fromEntries(new URLSearchParams(String(init?.body)));
             assert(form.sign);
@@ -1102,8 +1105,10 @@ test('native HTTP backend backs up fixtures and scopes the environment cookie', 
             content_requests++;
             return Response.json(record.response);
         }
-        assert.equal(headers.get('cookie'), null, 'Session must not leak to image CDNs');
-        image_requests++;
+        assert.equal(init.method, 'GET');
+        assert.equal(headers.has('cookie'), false, 'Image GETs must be anonymous on every hop');
+        image_requests.push(url.href);
+        if (image_requests.length === 1) { return Response.redirect(redirected_image); }
         return new Response('synthetic-image', { headers: { 'content-type': 'image/png' } });
     };
     try {
@@ -1125,10 +1130,11 @@ test('native HTTP backend backs up fixtures and scopes the environment cookie', 
         assert.deepEqual({ ...post, backup_date: undefined }, { ...expected, backup_date: undefined },
             'Switching the HTTP transport must preserve every collected field');
         assert.equal(content_requests, 5);
-        assert.equal(image_requests, 24);
+        assert.equal(image_requests.length, 25);
+        assert(image_requests.includes(redirected_image));
         assert((await readFile(join(root, 'backup.tar'))).length > 0);
         const session = await open_http_session(signal, send);
-        const response = await session.request.get('https://imgsrc.baidu.com/example.png', {});
+        const response = await session.request.get('https://tieba.baidu.com/example.png', {});
         assert.equal(response.ok(), true);
         await response.dispose();
         await session.close();

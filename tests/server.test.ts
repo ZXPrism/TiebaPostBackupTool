@@ -109,6 +109,14 @@ test('native HTTP sends signed forms and cookies over the wire and does not foll
         assert.equal(response.status(), 302);
         await response.dispose();
         assert.equal(requests, 2);
+        for (const [url, options] of [
+            ['https://tieba.baidu.com/c/f/pb/page_pc', {}],
+            ['https://imgsrc.baidu.com/c/f/pb/page_pc', { authenticated: true }],
+        ] as const) {
+            const anonymous = await session.request.post(url, { ...options, headers: { cookie: 'caller-supplied=fixture' } });
+            assert.equal(JSON.parse(await anonymous.text()).data.cookie, undefined);
+            await anonymous.dispose();
+        }
     } finally {
         await session.close();
         server.closeAllConnections();

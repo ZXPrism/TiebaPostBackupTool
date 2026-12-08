@@ -9,24 +9,29 @@ export interface HttpResponse {
     stream(): AsyncIterable<Uint8Array>;
     dispose(): Promise<void>;
 }
-interface Options { headers?: Record<string, string>; form?: Record<string, string>; timeout?: number }
+interface Options { headers?: Record<string, string>; timeout?: number }
+interface PostOptions extends Options { form?: Record<string, string>; authenticated?: boolean }
 export interface HttpClient {
-    post(url: string, options: Options): Promise<HttpResponse>;
+    post(url: string, options: PostOptions): Promise<HttpResponse>;
     get(url: string, options: Options): Promise<HttpResponse>;
 }
 export interface HttpSession { request: HttpClient; close(): Promise<void> }
 
 export class HttpTransportError extends Error {}
 
-/** Cookie is scoped to Tieba, never forwarded to image hosts or redirects. */
+/** Only explicitly authenticated POSTs to the Tieba API origin receive the operator cookie. */
 export async function open_http_session(signal: AbortSignal, send: typeof fetch = fetch): Promise<HttpSession> {
     const cookie = await load_cookie();
     const controller = new AbortController();
-    const request = async (url: string, options: Options, method: string): Promise<HttpResponse> => {
+    const request = async (url: string, options: PostOptions, method: 'GET' | 'POST'): Promise<HttpResponse> => {
         const target = new URL(url);
         const headers = new Headers(options.headers);
         headers.set('User-Agent', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
-        if (target.origin === 'https://tieba.baidu.com') { headers.set('Cookie', cookie); }
+        if (method === 'POST' && options.authenticated === true && target.origin === 'https://tieba.baidu.com') {
+            headers.set('Cookie', cookie);
+        } else {
+            headers.delete('Cookie');
+        }
         const transport_error = (error: unknown, reading_body = false): never => {
             signal.throwIfAborted();
             controller.signal.throwIfAborted();
