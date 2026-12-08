@@ -1,4 +1,5 @@
 import { monitor } from 'tencentcloud-sdk-nodejs-monitor';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { GetMonitorDataResponse } from 'tencentcloud-sdk-nodejs-monitor/tencentcloud/services/monitor/v20180724/monitor_models';
 import type { CosConfig } from './storage';
 import type { ServiceConfig } from './config';
@@ -11,8 +12,8 @@ export class TrafficUnavailableError extends Error {
 }
 export interface TrafficGate {
     check(): Promise<void>;
-    /** Bound previously issued links to the current monitoring window and calendar day. */
-    expires_seconds(requested: number): number;
+    /** Check the quota and bound a new link to the monitoring window and Beijing day. */
+    expires_seconds(requested: number): Promise<number>;
 }
 
 const day_ms = 86400000;
@@ -23,60 +24,69 @@ export function traffic_day(now: number): number {
 
 type UsageReader = (start: number, end: number) => Promise<number>;
 type Log = (level: 'info' | 'error', event: string, detail: unknown) => Promise<void>;
+type Usage = { day: number; bytes: number; failed: boolean };
 
 /** Read-on-demand, shared by admission and downloads; no monitoring calls when idle. */
 export class DailyTrafficGate implements TrafficGate {
-    private cached?: { day: number; checked_at: number; bytes: number; failed: boolean };
-    private pending?: Promise<void>;
+    private cached?: Usage & { checked_at: number };
+    private pending?: Promise<Usage>;
     constructor(private readonly limit: number, private readonly interval: number,
-        private readonly read: UsageReader, private readonly log: Log, private readonly now = Date.now) {}
+        private readonly read: UsageReader, private readonly log: Log, private readonly now = Date.now,
+        private readonly sleep: (ms: number) => Promise<void> = delay) {}
 
-    async check(): Promise<void> {
+    async check(): Promise<void> { await this.check_window(); }
+
+    expires_seconds(requested: number): Promise<number> { return this.check_window(requested); }
+
+    private async check_window(requested?: number): Promise<number> {
+        let now = this.now();
         for (;;) {
-            const now = this.now();
             const day = traffic_day(now);
+            const until_midnight = day + day_ms - now;
             const cached = this.cached;
             if (cached && cached.day === day && now >= cached.checked_at && now - cached.checked_at < this.interval) {
                 if (cached.failed) { throw new TrafficUnavailableError(); }
                 if (cached.bytes >= this.limit) { throw new TrafficLimitError(); }
-                return;
+                if (requested === undefined) { return 0; }
+                const remaining = Math.min(cached.checked_at + this.interval - now, until_midnight);
+                const seconds = Math.floor(remaining / 1000);
+                if (seconds >= 1) { return Math.min(requested, seconds); }
             }
-            if (!this.pending) {
-                this.pending = this.refresh(day, now).finally(() => { this.pending = undefined; });
+            if (requested !== undefined && until_midnight < 1000) {
+                // Refreshing today's quota cannot extend a URL past midnight.
+                await this.sleep(until_midnight);
+                now = this.now();
+                continue;
             }
-            await this.pending;
-            // A request crossing midnight must not reuse yesterday's allowance.
+            const pending = this.pending ??= this.refresh(day, now);
+            try {
+                const usage = await pending;
+                now = this.now();
+                // Publish once and use the same instant to evaluate even a one-second window.
+                if (this.pending === pending) { this.cached = { ...usage, checked_at: now }; }
+            } finally {
+                if (this.pending === pending) { this.pending = undefined; }
+            }
         }
     }
 
-    private async refresh(day: number, checked_at: number): Promise<void> {
+    private async refresh(day: number, checked_at: number): Promise<Usage> {
+        let bytes = this.cached?.day === day ? this.cached.bytes : 0;
         try {
-            const bytes = await this.read(day, checked_at);
-            if (!Number.isFinite(bytes) || bytes < 0) { throw new Error('无效流量数据'); }
-            const previous = this.cached?.day === day ? this.cached.bytes ?? 0 : 0;
-            this.cached = { day, checked_at: this.now(), bytes: Math.max(previous, bytes), failed: false };
-            await this.log('info', 'cos_daily_traffic', { bytes: this.cached.bytes, limit: this.limit,
-                day: new Date(day + offset_ms).toISOString().slice(0, 10), limited: this.cached.bytes >= this.limit });
+            const observed = await this.read(day, checked_at);
+            if (!Number.isFinite(observed) || observed < 0) { throw new Error('无效流量数据'); }
+            bytes = Math.max(bytes, observed);
+            await this.log('info', 'cos_daily_traffic', { bytes, limit: this.limit,
+                day: new Date(day + offset_ms).toISOString().slice(0, 10), limited: bytes >= this.limit });
+            return { day, bytes, failed: false };
         } catch (error) {
-            const previous = this.cached?.day === day ? this.cached.bytes : 0;
-            this.cached = { day, checked_at: this.now(), bytes: previous, failed: true };
             // Never log raw SDK errors: they may carry credentials or signed headers.
             const code = (error as { code?: unknown })?.code;
             await this.log('error', 'cos_traffic_unavailable', {
                 code: typeof code === 'string' && /^[A-Za-z0-9_.-]{1,100}$/.test(code) ? code : 'Unknown',
             });
+            return { day, bytes, failed: true };
         }
-    }
-
-    expires_seconds(requested: number): number {
-        const now = this.now();
-        const cached = this.cached;
-        if (!cached || cached.failed || cached.day !== traffic_day(now)) { throw new TrafficUnavailableError(); }
-        if (cached.bytes >= this.limit) { throw new TrafficLimitError(); }
-        const expires = Math.min(cached.checked_at + this.interval, cached.day + day_ms);
-        const seconds = Math.floor((expires - now) / 1000);
-        if (seconds < 1) { throw new TrafficUnavailableError(); }
-        return Math.min(requested, seconds);
     }
 }
 

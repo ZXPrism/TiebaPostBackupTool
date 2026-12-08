@@ -108,8 +108,8 @@ export class CosArchiveStore implements ArchiveStore {
     }
 
     async url(archive: StoredArchive, encoding: Representation, method: 'GET' | 'HEAD'): Promise<string> {
-        await this.traffic?.check();
-        const expires = this.traffic?.expires_seconds(config.cos.signed_url_expires_seconds) ?? config.cos.signed_url_expires_seconds;
+        const requested = config.cos.signed_url_expires_seconds;
+        const expires = this.traffic ? await this.traffic.expires_seconds(requested) : requested;
         return new Promise((resolve, reject) => {
             this.client.getObjectUrl({ Bucket: archive.bucket, Region: archive.region,
                 Key: `${archive.prefix}/${encoding}`, Method: method as COS.GetObjectUrlParams['Method'], Sign: true, Expires: expires, Protocol: 'https:' },

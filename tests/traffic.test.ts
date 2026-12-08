@@ -35,12 +35,12 @@ test('quota coalesces refreshes, rejects at equality, retains high-water mark an
     }, no_log, () => now);
     await Promise.all(Array.from({ length: 10 }, () => gate.check()));
     assert.equal(calls, 1);
-    assert.equal(gate.expires_seconds(900), 300);
+    assert.equal(await gate.expires_seconds(900), 300);
     now += 299000;
-    assert.equal(gate.expires_seconds(900), 1);
+    assert.equal(await gate.expires_seconds(900), 1);
     now += 1000; bytes = 100;
     await assert.rejects(gate.check(), TrafficLimitError);
-    assert.throws(() => gate.expires_seconds(900), TrafficLimitError);
+    await assert.rejects(gate.expires_seconds(900), TrafficLimitError);
     now += 300000; bytes = 0;
     await assert.rejects(gate.check(), TrafficLimitError);
     now = day + 86400000;
@@ -78,21 +78,66 @@ test('midnight during refresh discards previous-day result and signed links do n
     assert.equal(calls, 2);
     now = day + 2 * 86400000 - 1000;
     await gate.check();
-    assert.equal(gate.expires_seconds(900), 1);
+    assert.equal(await gate.expires_seconds(900), 1);
 });
 
-test('real COS SDK signs links only after quota checks and bounds their lifetime', async () => {
+test('COS signs GET and HEAD links through the final fraction of a cache window after one shared refresh', async t => {
     const options = { bucket: 'test-1234567890', region: 'ap-guangzhou', secret_id: 'synthetic-id', secret_key: 'synthetic-key' };
-    const now = Date.now();
-    const gate = new DailyTrafficGate(100, 300000, async () => 0, no_log, () => now);
+    const start = day + 3600000;
+    t.mock.timers.enable({ apis: ['Date'], now: start });
+    let calls = 0, usage = 0;
+    const gate = new DailyTrafficGate(100, 300000, async () => { calls++; return usage; }, no_log);
     const store = new CosArchiveStore(options, undefined, gate);
-    const url = new URL(await store.url({ ...options, prefix: 'backups/test' }, 'gzip', 'GET'));
-    const sign_time = url.searchParams.get('q-sign-time');
-    assert(sign_time);
-    const times = sign_time.split(';').map(Number);
-    assert(times[1] - times[0] <= 300);
-    const blocked = new CosArchiveStore(options, undefined, new DailyTrafficGate(100, 300000, async () => 100, no_log));
-    await assert.rejects(blocked.url({ ...options, prefix: 'backups/test' }, 'identity', 'GET'), TrafficLimitError);
+    const archive = { ...options, prefix: 'backups/test' };
+    await gate.check();
+    t.mock.timers.setTime(start + 299001);
+    const urls = await Promise.all([store.url(archive, 'gzip', 'GET'), store.url(archive, 'identity', 'HEAD')]);
+    assert.equal(calls, 2);
+    for (const url of urls) {
+        const sign_time = new URL(url).searchParams.get('q-sign-time');
+        assert(sign_time);
+        const [from, to] = sign_time.split(';').map(Number);
+        assert(to * 1000 > Date.now());
+        assert(to * 1000 <= Date.now() + 300000);
+        assert(to - from <= config.cos.signed_url_expires_seconds);
+    }
+    t.mock.timers.setTime(Date.now() + 299999);
+    usage = 100;
+    await assert.rejects(store.url(archive, 'identity', 'GET'), TrafficLimitError);
+    assert.equal(calls, 3);
+});
+
+test('sub-second waits at Beijing midnight sign only against the new day’s quota', async () => {
+    const midnight = day + 86400000;
+    for (const outcome of ['allowed', 'limited', 'unavailable']) {
+        let now = midnight - 60000;
+        const reads: number[] = [], waits: number[] = [];
+        const gate = new DailyTrafficGate(100, 300000, async start => {
+            reads.push(start);
+            if (start === day) { return 25; }
+            if (outcome === 'unavailable') { throw new Error('monitor unavailable'); }
+            return outcome === 'limited' ? 100 : 0;
+        }, no_log, () => now, async ms => { waits.push(ms); now += ms; });
+        await gate.check();
+        now = midnight - 999;
+        await gate.check();
+        assert.deepEqual(waits, [], 'Admission can still use the current day');
+        const expiry = gate.expires_seconds(60);
+        if (outcome === 'allowed') { assert.equal(await expiry, 60); }
+        else { await assert.rejects(expiry, outcome === 'limited' ? TrafficLimitError : TrafficUnavailableError); }
+        assert.deepEqual(waits, [999]);
+        assert.deepEqual(reads, [day, midnight]);
+    }
+});
+
+test('the minimum one-second cache window can issue a link after an asynchronous refresh', async () => {
+    let now = day, reads = 0;
+    const gate = new DailyTrafficGate(100, 1000, async () => { reads++; return 0; },
+        async () => { now += 5; }, () => now);
+    assert.equal(await gate.expires_seconds(60), 1);
+    now += 999;
+    assert.equal(await gate.expires_seconds(60), 1);
+    assert.equal(reads, 2);
 });
 
 test('quota blocks dispatch and every download route while current work and previews remain available', async t => {
@@ -162,7 +207,7 @@ test('awaiting the traffic check cannot bypass pending-job deduplication or queu
     const hold = new Promise<void>(resolve => { release = resolve; });
     const queue = new JobQueue(root, async () => {
         await hold; return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
-    }, { traffic: { async check() { await new Promise(resolve => setTimeout(resolve, 5)); }, expires_seconds: value => value },
+    }, { traffic: { async check() { await new Promise(resolve => setTimeout(resolve, 5)); }, expires_seconds: async value => value },
         async publish() { return { bucket: 'test', region: 'test', prefix: 'test' }; }, async url() { return ''; } });
     try {
         await queue.initialize();
