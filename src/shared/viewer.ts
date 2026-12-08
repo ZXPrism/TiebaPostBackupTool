@@ -1,4 +1,5 @@
 import type { Comment, Post } from './types';
+import { decode_html, reply_prefix } from './html';
 
 function author_identity(comment: Comment): string | undefined {
     if (comment.is_guest) { return undefined; }
@@ -11,6 +12,21 @@ function author_identity(comment: Comment): string | undefined {
     return `name:${comment.author}`;
 }
 
+function viewer_reply(comment: Comment): Comment {
+    if (!comment.reply_to_author) { return comment; }
+    const prefix = comment.content.match(reply_prefix);
+    if (!prefix) { return comment; }
+    const [, href, label] = prefix;
+    const author = decode_html(label);
+    const url = decode_html(href);
+    // Older collectors stored the escaped anchor fields. Remove the prefix only
+    // when the separate reply label represents the same target.
+    if (comment.reply_to_author !== author && comment.reply_to_author !== label) { return comment; }
+    if (comment.reply_to_homepage_url && comment.reply_to_homepage_url !== url && comment.reply_to_homepage_url !== href) { return comment; }
+    return { ...comment, content: comment.content.slice(prefix[0].length), reply_to_author: author,
+        reply_to_homepage_url: comment.reply_to_homepage_url && url };
+}
+
 /**
  * Create viewer HTML file.
  */
@@ -19,7 +35,9 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
     const owner_id = owner && author_identity(owner);
     const owner_floor_indexes = post.floor_list.filter(floor => floor.index === 1
         || (owner_id !== undefined && author_identity(floor.comment) === owner_id)).map(floor => floor.index);
-    const json_data = JSON.stringify({ floor_list: post.floor_list, owner_floor_indexes }).replace(/</g, '\\u003c');
+    const floor_list = post.floor_list.map(floor => floor.sub_comment_list
+        ? { ...floor, sub_comment_list: floor.sub_comment_list.map(viewer_reply) } : floor);
+    const json_data = JSON.stringify({ floor_list, owner_floor_indexes }).replace(/</g, '\\u003c');
     const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] || char);
     const post_url = `https://tieba.baidu.com/p/${post.id}`;
     const formatted_date = backup_date.toLocaleString('zh-CN', {
@@ -332,23 +350,7 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
             }
             html += '<span class="date">' + escapeText(comment.date) + '</span>';
 
-            // Content with reply-to filtering
-            let content = comment.content;
-            // Remove the original "回复 <a>username</a>" pattern since we'll render it separately
-            // Use string methods instead of regex to avoid escaping issues
-            const replyIndex = content.indexOf('回复');
-            if (replyIndex !== -1) {
-                // Find the closing </a> and the colon after it
-                const anchorEnd = content.indexOf('</a>', replyIndex);
-                if (anchorEnd !== -1) {
-                    const colonIndex = content.indexOf(':', anchorEnd);
-                    if (colonIndex !== -1 && colonIndex < anchorEnd + 10) {
-                        // Remove everything from "回复" to the colon
-                        content = content.substring(0, replyIndex) + content.substring(colonIndex + 1);
-                    }
-                }
-            }
-            html += '<div class="content">' + safeContent(content) + '</div>';
+            html += '<div class="content">' + safeContent(comment.content) + '</div>';
 
             // Reply-to information
             if (comment.reply_to_author) {

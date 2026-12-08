@@ -1,5 +1,6 @@
 import type { Comment, Floor, Post } from './types';
 import type { CollectionProgress, Progress } from './progress';
+import { decode_html, reply_prefix } from './html';
 
 export type ApiPath = '/c/f/pb/page_pc' | '/c/f/pb/nestedFloor' | '/c/f/pb/floor';
 export type ApiRequest = (path: ApiPath, parameters: Record<string, string>) => Promise<unknown>;
@@ -266,11 +267,11 @@ function comment(raw: RenderedComment, users: Map<number, RecordValue>, nested: 
     const day = nested ? date.slice(0, 10).replace(/-0/g, '-') : date.slice(0, 10);
     raw.notes?.forEach(note);
     const content = raw.content;
-    const reply = content.match(/回复\s+<a[^>]+href="([^"]+)"[^>]*>([^<]+)<\/a>\s*:/);
+    const reply = nested && content.match(reply_prefix);
     const result: Comment = {
         author: text(user.name_show || user.name, 'user.name_show/name'),
         date: `${day} ${date.slice(11, 16)}`, content,
-        ...(reply ? { reply_to_author: reply[2], reply_to_homepage_url: reply[1] } : {}),
+        ...(reply ? { reply_to_author: decode_html(reply[2]), reply_to_homepage_url: decode_html(reply[1]) } : {}),
     };
     if (id === 0) { return { ...result, is_guest: true }; }
     const raw_portrait = text(user.portrait, 'user.portrait');

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { collect_api, render_api_content, type ApiRequest } from '../src/shared/api-collector';
 import { finalize_post } from '../src/shared/post';
+import { create_viewer_html } from '../src/shared/viewer';
 import { compare_posts, normalize_content_spaces, regression_report } from '../src/shared/regression';
 import { create_api_request, RequestPacer, sign_form } from '../src/service/api';
 import type { HttpClient, HttpResponse, HttpSession } from '../src/service/transport';
@@ -254,6 +255,46 @@ for (const pack of [
         }
     });
 }
+
+test('only a leading nested reply target is separated from the archived body for offline display', async () => {
+    const shadow = JSON.parse(await readFile('tests/regression/api-shadow-emoticon.json', 'utf8'));
+    const label = `@A&B<>"' &amp;`;
+    const href = 'https://tieba.baidu.com/home/main?id=1&from=pb';
+    const anchor = { type: 1, link: href, text: label };
+    const spaced = [{ type: 0, text: '回复 ' }, anchor, { type: 0, text: ' : 正文' }];
+    const ordinary = [{ type: 0, text: '我的回复 ' }, anchor, { type: 0, text: ':正文' }];
+    const records = structuredClone(fixtures);
+    (records[0].response.first_floor as Record<string, unknown>).content = spaced;
+    const nested = (records[2].response.data as Record<string, unknown>).post_list as Record<string, unknown>[];
+    [shadow.content, spaced, ordinary].forEach((content, index) => { nested[index].content = content; });
+    const { metadata, floors } = await collect_api(baseline.id, replay(records).request, progress, signal);
+    const floor = floors.find(f => f.index === 21);
+    assert(floor?.sub_comment_list);
+    const [recorded, special, sentence] = floor.sub_comment_list;
+    assert.equal(floors[0].comment.reply_to_author, undefined);
+    assert.equal(sentence.reply_to_author, undefined);
+    assert.equal(recorded.reply_to_author, '@幻琉影');
+    assert.equal(recorded.reply_to_homepage_url, 'https://tieba.baidu.com/home/main?id=0000e5b9bbe79089e5bdb10000');
+    assert.equal(special.reply_to_author, label);
+    assert.equal(special.reply_to_homepage_url, href);
+
+    const legacy = { ...special, reply_to_author: '@A&amp;B&lt;&gt;&quot;&#39; &amp;amp;', reply_to_homepage_url: href.replace('&', '&amp;') };
+    const inline = { ...recorded, reply_to_author: undefined, reply_to_homepage_url: undefined };
+    const stale = { ...special, content: sentence.content };
+    const post = { ...metadata, floor_list: [{ ...floors[0], sub_comment_list: [recorded, special, sentence, legacy, inline, stale] }] };
+    const html = create_viewer_html(post);
+    const embedded = html.match(/const post = (.+);/);
+    assert(embedded);
+    const displayed = (JSON.parse(embedded[1]) as Post).floor_list[0];
+    assert.equal(displayed.comment.content, render_api_content(spaced));
+    assert(displayed.sub_comment_list);
+    assert.deepEqual(displayed.sub_comment_list.map(reply => reply.content), [
+        render_api_content(shadow.content.slice(3)), ' 正文', render_api_content(ordinary),
+        ' 正文', render_api_content(shadow.content), render_api_content(ordinary),
+    ]);
+    assert.deepEqual(displayed.sub_comment_list[3], displayed.sub_comment_list[1]);
+    assert.equal(special.content, render_api_content(spaced), 'The archived post retains the entire reply');
+});
 
 test('default face emoticons preserve floor/reply text and use official PNG/GIF filenames', async () => {
     const { floor, reply } = JSON.parse(await readFile('tests/regression/api-face-emoticons.json', 'utf8'));
