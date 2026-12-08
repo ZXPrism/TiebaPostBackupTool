@@ -3,8 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile, access, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, access, open, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { acquire_server_lock } from '../src/service/lock';
 
 async function server_config(directory: string, port = 0): Promise<string> {
     const value = JSON.parse(await readFile('config.json', 'utf8'));
@@ -15,27 +17,36 @@ async function server_config(directory: string, port = 0): Promise<string> {
     return path;
 }
 
-test('service starts, holds a durable lock and releases it on SIGTERM', { timeout: 15000 }, async t => {
-    const directory = await temp_directory(t, 'tieba-server-');
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/service/server.ts'], {
-        env: { ...process.env, TIEBA_COOKIE: 'BDUSS=synthetic-startup', TIEBA_CONFIG: await server_config(directory) },
+function launch_service(config_path: string, preload?: string) {
+    const args = ['--import', 'tsx'];
+    if (preload) { args.push('--import', preload); }
+    const child = spawn(process.execPath, [...args, 'src/service/server.ts'], {
+        env: { ...process.env, TIEBA_COOKIE: 'BDUSS=synthetic-startup', TIEBA_CONFIG: config_path },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     const closed = once(child, 'close');
     let stderr = '';
     child.stderr.on('data', chunk => { stderr += String(chunk); });
-    try {
-        const origin = await new Promise<string>((resolve, reject) => {
-            let output = '';
-            child.stdout.on('data', chunk => {
-                output += String(chunk);
-                const match = output.match(/http:\/\/127\.0\.0\.1:\d+/);
-                if (match) { resolve(match[0]); }
-            });
-            child.once('error', reject);
-            child.once('close', () => reject(new Error(stderr || 'Service exited before listening')));
+    const listening = new Promise<string | undefined>((resolve, reject) => {
+        let output = '';
+        child.stdout.on('data', chunk => {
+            output += chunk;
+            const match = output.match(/http:\/\/127\.0\.0\.1:\d+/);
+            if (match) { resolve(match[0]); }
         });
-        assert.equal(await readFile(join(directory, 'server.lock'), 'utf8'), String(child.pid));
+        child.once('error', reject);
+        child.once('close', () => resolve(undefined));
+    });
+    return { child, closed, listening, get stderr() { return stderr; } };
+}
+
+test('service starts, holds a durable lock and releases it on SIGTERM', { timeout: 15000 }, async t => {
+    const directory = await temp_directory(t, 'tieba-server-');
+    const service = launch_service(await server_config(directory));
+    try {
+        const origin = await service.listening;
+        assert(origin, service.stderr);
+        await assert.rejects(acquire_server_lock(join(directory, 'server.lock')), /数据目录已被服务占用/);
         const initial_log = await readFile(join(directory, 'jobs/service.log'), 'utf8');
         assert.match(initial_log, /"level":"info","event":"service_starting"/);
         assert.match(initial_log, /"level":"debug","event":"service_configuration"/);
@@ -56,14 +67,15 @@ test('service starts, holds a durable lock and releases it on SIGTERM', { timeou
             const failed_log = await readFile(join(failed_directory, 'jobs/service.log'), 'utf8');
             assert.match(failed_log, /"level":"fatal","event":"service_startup_failed"/);
             assert.match(failed_log, /EADDRINUSE/);
-            await assert.rejects(access(join(failed_directory, 'server.lock')));
+            await (await acquire_server_lock(join(failed_directory, 'server.lock'))).close();
         }
     } finally {
-        child.kill('SIGTERM');
-        await closed;
+        service.child.kill('SIGTERM');
+        await service.closed;
     }
-    await assert.rejects(access(join(directory, 'server.lock')));
-    assert.equal(stderr, '');
+    assert.equal(await readFile(join(directory, 'server.lock'), 'utf8'), `pid=${service.child.pid}\n`);
+    await (await acquire_server_lock(join(directory, 'server.lock'))).close();
+    assert.equal(service.stderr, '');
     const final_log = await readFile(join(directory, 'jobs/service.log'), 'utf8');
     assert.match(final_log, /"level":"trace","event":"http_request"/);
     assert.match(final_log, /"level":"info","event":"http_response"/);
@@ -71,6 +83,66 @@ test('service starts, holds a durable lock and releases it on SIGTERM', { timeou
     assert.match(final_log, /"level":"info","event":"service_stopped"/);
 });
 
+
+test('after SIGKILL exactly one concurrent restart acquires the data directory', { timeout: 15000 }, async t => {
+    const directory = await temp_directory(t, 'tieba-server-killed-');
+    const config_path = await server_config(directory);
+    const first = launch_service(config_path);
+    const services = [first];
+    try {
+        assert(await first.listening, first.stderr);
+        first.child.kill('SIGKILL');
+        await first.closed;
+        const contenders = [launch_service(config_path), launch_service(config_path)];
+        services.push(...contenders);
+        const listening = await Promise.all(contenders.map(service => service.listening));
+        assert.equal(listening.filter(Boolean).length, 1);
+        const loser = contenders[listening.indexOf(undefined)];
+        assert.equal((await loser.closed)[0], 1);
+        assert(loser.stderr.includes(join(directory, 'server.lock')));
+        assert.match(loser.stderr, /数据目录已被服务占用/);
+        const origin = listening.find(Boolean);
+        assert.equal((await fetch(`${origin}/api/posts?url=123`)).status, 200);
+    } finally {
+        for (const service of services) { service.child.kill('SIGTERM'); }
+        await Promise.all(services.map(service => service.closed));
+    }
+});
+
+test('lock acquisition respects live legacy owners and releases the handle if writing the PID fails', async t => {
+    const directory = await temp_directory(t, 'tieba-lock-write-');
+    const path = join(directory, 'server.lock');
+    await writeFile(path, String(process.ppid));
+    await assert.rejects(acquire_server_lock(path), /数据目录已被服务占用/);
+    assert.equal(await readFile(path, 'utf8'), String(process.ppid));
+    const old = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+    await once(old, 'close');
+    await writeFile(path, String(old.pid));
+    const handle = await open(path);
+    const prototype = Object.getPrototypeOf(handle);
+    await handle.close();
+    const failure = t.mock.method(prototype, 'writeFile', async () => { throw new Error('PID write failed'); });
+    try { await assert.rejects(acquire_server_lock(path), /PID write failed/); }
+    finally { failure.mock.restore(); }
+    await (await acquire_server_lock(path)).close();
+});
+
+test('a shutdown failure is reported and the lock is released', { timeout: 15000 }, async t => {
+    const directory = await temp_directory(t, 'tieba-shutdown-error-');
+    const preload = join(directory, 'fail-close.mjs');
+    const queue_module = pathToFileURL(resolve('src/service/queue.ts')).href;
+    await writeFile(preload, `import { JobQueue } from ${JSON.stringify(queue_module)};
+        JobQueue.prototype.close = async () => { throw new Error('injected queue close failure'); };`);
+    const service = launch_service(await server_config(directory), pathToFileURL(preload).href);
+    try {
+        assert(await service.listening, service.stderr);
+        service.child.kill('SIGTERM');
+        assert.equal((await service.closed)[0], 1);
+        assert.match(service.stderr, /服务停止失败：injected queue close failure/);
+        assert.match(await readFile(join(directory, 'jobs/service.log'), 'utf8'), /"event":"service_shutdown_failed"/);
+        await (await acquire_server_lock(join(directory, 'server.lock'))).close();
+    } finally { service.child.kill('SIGKILL'); await service.closed; }
+});
 
 test('native HTTP sends signed forms and cookies over the wire and does not follow redirects', async () => {
     const { createServer } = await import('node:http');

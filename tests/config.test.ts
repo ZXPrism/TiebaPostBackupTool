@@ -64,6 +64,7 @@ test('startup requires the selected JSON and reads explicit values instead of le
         await assert.rejects(access(join(root, 'wrong')));
     } finally { child.kill('SIGTERM'); await closed; }
 
+    const lock = await readFile(join(root, 'data/server.lock'), 'utf8');
     for (const contents of [undefined, '{}', '{invalid']) {
         const path = join(root, 'invalid.json');
         if (contents !== undefined) { await writeFile(path, contents); }
@@ -75,7 +76,7 @@ test('startup requires the selected JSON and reads explicit values instead of le
         const [code] = await once(failed, 'close');
         assert.notEqual(code, 0);
         assert.match(stderr, /无法读取配置文件|缺少配置项|不是有效 JSON/);
-        await assert.rejects(access(join(root, 'data/server.lock')));
+        assert.equal(await readFile(join(root, 'data/server.lock'), 'utf8'), lock);
     }
 });
 

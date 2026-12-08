@@ -30,11 +30,8 @@ export class JobQueue {
     private task?: Promise<void>;
     private writes = Promise.resolve();
 
-    private readonly logger: ServiceLogger;
-
-    constructor(private readonly root: string, private readonly runner: Runner, readonly storage?: ArchiveStore) {
-        this.logger = new ServiceLogger(root);
-    }
+    constructor(private readonly root: string, private readonly runner: Runner, readonly storage?: ArchiveStore,
+        private readonly logger = new ServiceLogger(root)) {}
 
     async initialize(): Promise<void> {
         await this.log('info', 'queue_initializing', {});
