@@ -361,6 +361,25 @@ test('legacy proxied images recover the supplied original when origin_src is mis
     }
 });
 
+test('image downloads use the original URL and each escaped image src resolves to the same local file', () => {
+    const url = "https://tiebapic.baidu.com/it's.png?a=1&b=x%26y&amp;literal=2";
+    const escaped = 'https://tiebapic.baidu.com/it&#39;s.png?a=1&amp;b=x%26y&amp;amp;literal=2';
+    const html = render_api_content([
+        { type: 3, bsize: '12,12', origin_src: url },
+        { type: 3, bsize: '12,12', big_cdn_src: 'https://c.tieba.baidu.com/c/p/img?src=' + encodeURIComponent(url) },
+        { type: 20, bsize: '12,12', src: url },
+        { type: 11, width: 12, height: 12, static: url },
+        { type: 1, link: url, text: 'Original' },
+    ]);
+    const src = `src="${escaped}"`;
+    assert.equal(html.split(src).length - 1, 4);
+    const comment = { author: 'fixture', date: '', content: html, avatar_url: url };
+    const post = finalize_post(baseline, [{ index: 1, comment }]);
+    assert.deepEqual(post.image_map, { [url]: 'image_1.png' });
+    assert.equal(comment.avatar_url, 'image_1.png');
+    assert.equal(comment.content, html.replaceAll(src, 'src="./images/image_1.png"'));
+});
+
 test('legacy scheme-relative original images resolve to HTTPS directly and through the Tieba proxy', () => {
     // Thread 4405482138, floor 65, reply 103171356375.
     const original = '//tb2.bdstatic.com/tb/editor/images/face/i_f25.png?t=20140803';

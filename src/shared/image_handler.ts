@@ -1,5 +1,12 @@
 import { Post, ImageMap, Floor, Comment } from './types';
 
+const src_entities: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
+
+function decode_image_src(value: string): string {
+    // Undo one layer of HTML escaping so literal entity text in the URL survives.
+    return value.replace(/&(?:amp|lt|gt|quot|#39);/g, entity => src_entities[entity]);
+}
+
 export class ImageHandler {
     private image_map: ImageMap = {};
     private image_counter: number = 1;
@@ -17,7 +24,7 @@ export class ImageHandler {
         img_tags.forEach(img_tag => {
             const src_match = img_tag.match(/src=["']([^"']+)["']/);
             if (src_match) {
-                this._add_to_image_map(src_match[1]);
+                this._add_to_image_map(decode_image_src(src_match[1]));
             }
         });
 
@@ -56,8 +63,8 @@ export class ImageHandler {
      * Replace image URLs in HTML content with new names.
      */
     public replace_image_urls(html_content: string): string {
-        return html_content.replace(/src=["']([^"']+)["']/g, (match, url) => {
-            const new_name = this.image_map[url];
+        return html_content.replace(/src=["']([^"']+)["']/g, (match, url: string) => {
+            const new_name = this.image_map[decode_image_src(url)];
             if (new_name) {
                 return `src="./images/${new_name}"`;
             }
