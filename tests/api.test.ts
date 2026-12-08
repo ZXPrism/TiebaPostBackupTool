@@ -998,7 +998,7 @@ test('API respects Retry-After and allows cancellation of server-requested waits
     assert.equal(starts.length, 2);
     assert(starts[1] - starts[0] >= 1000, 'Server wait also applies when it exceeds the collection interval');
 
-    for (const header of ['60', new Date(Date.now() + 120000).toUTCString()]) {
+    for (const header of ['60', new Date(Date.now() + 30000).toUTCString()]) {
         const controller = new AbortController();
         let calls = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1011,6 +1011,20 @@ test('API respects Retry-After and allows cancellation of server-requested waits
             await assert.rejects(create_api_request(context, '', new RequestPacer(0), controller.signal)('/c/f/pb/page_pc', {}), /abort/i);
             assert.equal(calls, 1);
         } finally { clearTimeout(timer); }
+    }
+});
+
+test('API releases the queue immediately when Retry-After exceeds one minute', async () => {
+    for (const header of ['61', '9'.repeat(400), new Date(Date.now() + 86400000).toUTCString()]) {
+        let requests = 0, disposals = 0;
+        const context = { post: async () => {
+            requests++;
+            return { status: () => 429, headers: () => ({ 'retry-after': header }), dispose: async () => { disposals++; } };
+        } } as unknown as HttpClient;
+        const request = create_api_request(context, '', new RequestPacer(0), AbortSignal.timeout(1000));
+        await assert.rejects(request('/c/f/pb/page_pc', {}), /HTTP 429.*Retry-After 超过 60 秒/);
+        assert.equal(requests, 1);
+        assert.equal(disposals, 1);
     }
 });
 

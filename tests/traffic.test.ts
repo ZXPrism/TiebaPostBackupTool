@@ -1,4 +1,4 @@
-import { temp_directory, wait_for_job } from './helpers';
+import { temp_directory, wait_for_job, wait_until } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -61,8 +61,11 @@ test('monitoring failures fail closed, are cached without leaking secrets, and c
     assert.equal(calls, 1);
     assert(!JSON.stringify(logs).includes('SECRET'));
     assert(JSON.stringify(logs).includes('AuthFailure.UnauthorizedOperation'));
-    now += 300000; fail = false;
-    await gate.check();
+    now += 14999; fail = false;
+    await assert.rejects(gate.expires_seconds(60), error => error instanceof TrafficUnavailableError && error.retry_after_ms === 1);
+    assert.equal(calls, 1);
+    now++;
+    await Promise.all([gate.check(), gate.expires_seconds(60)]);
     assert.equal(calls, 2);
 });
 
@@ -147,6 +150,7 @@ test('quota blocks dispatch and every download route while current work and prev
     const storage: ArchiveStore = {
         traffic: gate,
         async publish() { return { bucket: 'test', region: 'test', prefix: 'backups/test' }; },
+        async discard() {},
         async url() { return 'https://example.invalid/backup'; },
     };
     let release!: () => void, started!: () => void;
@@ -208,7 +212,7 @@ test('awaiting the traffic check cannot bypass pending-job deduplication or queu
     const queue = new JobQueue(root, async () => {
         await hold; return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
     }, { traffic: { async check() { await new Promise(resolve => setTimeout(resolve, 5)); }, expires_seconds: async value => value },
-        async publish() { return { bucket: 'test', region: 'test', prefix: 'test' }; }, async url() { return ''; } });
+        async publish() { return { bucket: 'test', region: 'test', prefix: 'test' }; }, async discard() {}, async url() { return ''; } });
     try {
         await queue.initialize();
         const results = await Promise.allSettled([queue.submit('123'), queue.submit('123'), queue.submit('124')]);
@@ -217,4 +221,32 @@ test('awaiting the traffic check cannot bypass pending-job deduplication or queu
         assert.equal(results[2].status, 'rejected');
         assert.equal(queue.list().length, 1);
     } finally { release(); await queue.close(); config.max_pending = original; }
+});
+
+test('an admitted job stays queued through a transient Monitor outage and runs once after recovery', async t => {
+    const root = await temp_directory(t, 'tieba-monitor-outage-');
+    let checks = 0, runs = 0;
+    let recovered = false;
+    const queue = new JobQueue(root, async () => {
+        runs++;
+        return { filename: 'backup.tar', floor_count: 1, image_count: 0, warnings: [] };
+    }, {
+        traffic: { async check() {
+            if (++checks > 1 && !recovered) { throw new TrafficUnavailableError(5); }
+        }, expires_seconds: async value => value },
+        async publish() { return { bucket: 'test', region: 'test', prefix: 'test' }; },
+        async discard() {}, async url() { return ''; },
+    });
+    try {
+        await queue.initialize();
+        const job = await queue.submit('123');
+        await wait_until(() => checks >= 3, 'dispatch to retry');
+        assert.equal(job.status, 'queued');
+        assert.equal(runs, 0);
+        assert.equal(await queue.submit('123'), job);
+        recovered = true;
+        await wait_for_job(job);
+        assert.equal(job.status, 'complete');
+        assert.equal(runs, 1);
+    } finally { await queue.close(); }
 });

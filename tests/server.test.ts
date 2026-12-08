@@ -144,6 +144,42 @@ test('a shutdown failure is reported and the lock is released', { timeout: 15000
     } finally { service.child.kill('SIGKILL'); await service.closed; }
 });
 
+test('a failed final job write exits the service and the next process recovers the interrupted record', { timeout: 15000 }, async t => {
+    const directory = await temp_directory(t, 'tieba-final-write-');
+    const preload = join(directory, 'fail-final-write.mjs');
+    const queue_module = pathToFileURL(resolve('src/service/queue.ts')).href;
+    await writeFile(preload, `import { JobQueue } from ${JSON.stringify(queue_module)};
+        const initialize = JobQueue.prototype.initialize;
+        JobQueue.prototype.initialize = function () {
+            this.runner = async () => ({ filename: 'backup.tar', floor_count: 1, image_count: 0, warnings: [] });
+            return initialize.call(this);
+        };
+        const save = JobQueue.prototype.save;
+        JobQueue.prototype.save = function (job) {
+            if (job.status === 'complete') throw new Error('ENOSPC during final save');
+            return save.call(this, job);
+        };`);
+    const path = await server_config(directory);
+    const service = launch_service(path, pathToFileURL(preload).href);
+    try {
+        const origin = await service.listening;
+        assert(origin, service.stderr);
+        const response = await fetch(origin + '/api/jobs', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' }, body: '{"url":"123"}' });
+        assert.equal(response.status, 202);
+        const { active } = await response.json();
+        assert.deepEqual(await service.closed, [1, null]);
+        assert.match(service.stderr, /ENOSPC during final save/);
+        const restarted = launch_service(path);
+        try {
+            assert(await restarted.listening, restarted.stderr);
+            const record = JSON.parse(await readFile(join(directory, 'jobs', active.id, 'job.json'), 'utf8'));
+            assert.equal(record.status, 'failed');
+            assert.match(record.error, /服务在任务完成前停止/);
+        } finally { restarted.child.kill('SIGTERM'); await restarted.closed; }
+    } finally { service.child.kill('SIGKILL'); await service.closed; }
+});
+
 test('native HTTP sends signed forms and cookies over the wire and does not follow redirects', async () => {
     const { createServer } = await import('node:http');
     const { open_http_session } = await import('../src/service/transport');

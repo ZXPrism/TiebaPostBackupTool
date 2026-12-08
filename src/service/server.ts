@@ -22,12 +22,13 @@ async function report_failure(phase: 'startup' | 'shutdown', error: unknown): Pr
 async function serve(queue: JobQueue): Promise<void> {
     const server = create_app(queue);
     const stopping = new AbortController();
+    const stop = AbortSignal.any([stopping.signal, queue.failure]);
     const on_signal = (signal: NodeJS.Signals) => stopping.abort(signal);
     process.on('SIGINT', on_signal);
     process.on('SIGTERM', on_signal);
     try {
         await queue.initialize();
-        if (stopping.signal.aborted) { return; }
+        if (stop.aborted) { return; }
         await new Promise<void>((resolve, reject) => {
             server.once('error', reject);
             server.listen(config.port, config.host, () => { server.off('error', reject); resolve(); });
@@ -39,11 +40,11 @@ async function serve(queue: JobQueue): Promise<void> {
         console.log(`贴吧备份服务: http://${host}:${port}${config.base_path}/（采集后端 API，原生 HTTP，无浏览器，单任务执行）`);
         console.log(`内容接口串行，间隔至少 ${config.api_request_interval_ms} ms，临时错误最多重试 ${config.api_max_retries} 次；图片最多 ${config.image_concurrency} 并发，启动间隔至少 ${config.image_request_interval_ms} ms，不自动重试`);
         console.log(`接口任务上限 ${config.job_timeout_ms / 60000} 分钟，楼层及每层楼中楼分别最多 ${config.max_api_pages} 个接口分页`);
-        if (!stopping.signal.aborted) { await once(stopping.signal, 'abort'); }
+        if (!stop.aborted) { await once(stop, 'abort'); }
     } catch (error) {
         await report_failure('startup', error);
     } finally {
-        const detail = { reason: stopping.signal.reason ?? 'startup_failed' };
+        const detail = { reason: stop.reason ?? 'startup_failed' };
         try {
             await queue.log('info', 'service_stopping', detail);
             try {

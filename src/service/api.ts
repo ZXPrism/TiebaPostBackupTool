@@ -47,7 +47,7 @@ class RetryableApiError extends Error {
 function retry_after(value: string | undefined): number {
     if (!value) { return 0; }
     const milliseconds = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-    return Number.isFinite(milliseconds) ? Math.max(0, milliseconds) : 0;
+    return Number.isNaN(milliseconds) ? 0 : Math.max(0, milliseconds);
 }
 
 export function create_api_request(context: HttpClient, post_url: string, pacer: RequestPacer, signal: AbortSignal, log?: Log): ApiRequest {
@@ -105,14 +105,11 @@ export function create_api_request(context: HttpClient, post_url: string, pacer:
                 signal.throwIfAborted();
                 if (!(error instanceof RetryableApiError)) { throw error; }
                 if (retries === config.api_max_retries) { throw new Error(`${error.message}（已重试 ${config.api_max_retries} 次，共 ${config.api_max_retries + 1} 次请求）`, { cause: error }); }
-                await log?.('warn', 'api_retry', { path, retry: retries + 1, retry_after_ms: error.retry_after_ms, error });
-                // A server-requested delay is additional to the pacer's minimum start interval.
-                let wait = error.retry_after_ms;
-                while (wait > 0) {
-                    const chunk = Math.min(wait, 2147483647);
-                    await delay(chunk, undefined, { signal });
-                    wait -= chunk;
+                if (error.retry_after_ms > 60000) {
+                    throw new Error(`${error.message}（Retry-After 超过 60 秒，请稍后再试）`, { cause: error });
                 }
+                await log?.('warn', 'api_retry', { path, retry: retries + 1, retry_after_ms: error.retry_after_ms, error });
+                if (error.retry_after_ms > 0) { await delay(error.retry_after_ms, undefined, { signal }); }
             }
         }
     };

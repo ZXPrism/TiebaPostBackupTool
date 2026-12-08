@@ -1,7 +1,9 @@
 import { temp_directory, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile, access, stat } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { writeFile, readFile, access, mkdir, stat } from 'node:fs/promises';
+import { once } from 'node:events';
 import { join } from 'node:path';
 import COS from 'cos-nodejs-sdk-v5';
 import { cos_config, CosArchiveStore, type ArchiveStore } from '../src/service/storage';
@@ -20,6 +22,7 @@ test('COS uploads private verified representations, signs downloads and preserve
     const directory = await temp_directory(t, 'tieba-cos-');
     await writeFile(join(directory, 'backup.tar'), 'archive content '.repeat(1000));
     const uploaded: COS.UploadFileParams[] = [];
+    const deleted: string[] = [];
     const client = {
         uploadFile(params: COS.UploadFileParams, callback: (error: unknown) => void) {
             uploaded.push(params);
@@ -31,6 +34,7 @@ test('COS uploads private verified representations, signs downloads and preserve
             assert(params);
             return { headers: { 'content-length': String((await stat(params.FilePath)).size), 'content-encoding': params.ContentEncoding } };
         },
+        async deleteObject(params: COS.ObjectParams) { deleted.push(params.Key); },
     } as unknown as COS;
     const store = new CosArchiveStore(options, client);
     const counts: number[] = [];
@@ -46,6 +50,7 @@ test('COS uploads private verified representations, signs downloads and preserve
     assert(url.searchParams.has('q-signature'));
     client.headObject = (() => Promise.resolve({ ETag: '', headers: { 'content-length': '0' } })) as typeof client.headObject;
     await assert.rejects(store.publish('bad', directory, 'backup.tar', async () => {}, new AbortController().signal), /校验失败/);
+    assert.deepEqual(deleted, ['backups/bad/identity']);
     await access(join(directory, 'backup.tar'));
 });
 
@@ -53,14 +58,70 @@ test('COS cancellation stops upload and never publishes a successful result', as
     const directory = await temp_directory(t, 'tieba-cancel-');
     await writeFile(join(directory, 'backup.tar'), 'archive');
     const controller = new AbortController();
-    let cancelled = false;
+    const events: string[] = [];
     const client = {
-        uploadFile(params: COS.UploadFileParams) { params.onTaskReady?.('upload'); controller.abort(new Error('cancelled')); },
-        cancelTask(task: string) { assert.equal(task, 'upload'); cancelled = true; },
+        uploadFile(params: COS.UploadFileParams) {
+            controller.abort(new Error('cancelled'));
+            setImmediate(() => { params.onTaskStart?.({ id: 'upload' } as COS.Task); events.push('registered'); });
+        },
+        cancelTask(task: string) { events.push('cancel ' + task); },
+        async headObject() { return {}; },
+        async deleteObject(params: COS.ObjectParams) { events.push('delete ' + params.Key); },
     } as unknown as COS;
     await assert.rejects(new CosArchiveStore(options, client).publish('job', directory, 'backup.tar', async () => {}, controller.signal), /cancelled/);
-    assert(cancelled);
+    assert.deepEqual(events, ['registered', 'cancel upload', 'delete backups/job/identity']);
     await access(join(directory, 'backup.tar'));
+});
+
+test('a failed or aborted multipart gzip upload rolls back both keys and its unfinished parts', async t => {
+    const directory = await temp_directory(t, 'tieba-cos-rollback-');
+    await writeFile(join(directory, 'backup.tar'), randomBytes(8 * 1024 * 1024 + 1));
+    for (const failure of ['upload', 'cancel', 'head', 'cleanup']) {
+        const controller = new AbortController();
+        const objects = new Map<string, COS.UploadFileParams>();
+        const aborted: string[] = [], deleted: string[] = [];
+        const client = {
+            uploadFile(params: COS.UploadFileParams, callback: (error?: unknown, result?: { VersionId: string }) => void) {
+                objects.set(params.Key, params); // Even a lost PUT response may leave an object.
+                params.onTaskStart?.({ id: params.Key } as COS.Task);
+                if (params.ContentEncoding === 'gzip') {
+                    if (failure === 'cancel') { controller.abort(new Error('cancelled')); return; }
+                    if (failure !== 'head') { callback({ code: 'UploadError', message: 'SECRET' }); return; }
+                }
+                callback(null, { VersionId: params.Key + '/v1' });
+            },
+            cancelTask(task: string) { assert.equal(task, 'backups/job/gzip'); },
+            async headObject({ Key }: COS.ObjectParams) {
+                const params = objects.get(Key);
+                assert(params);
+                if (params.ContentEncoding === 'gzip') { throw Object.assign(new Error('SECRET'), { code: 'HeadError' }); }
+                return { headers: { 'content-length': String((await stat(params.FilePath)).size) } };
+            },
+            async abortUploadTask(params: COS.AbortUploadTaskParams) {
+                assert.equal(params.Level, 'file');
+                aborted.push(params.Key);
+                return { errorList: failure === 'cleanup' ? [{ UploadId: 'SECRET' }] : [] };
+            },
+            async deleteObject({ Key, VersionId }: COS.ObjectParams & { VersionId?: string }) {
+                deleted.push(Key);
+                if (failure === 'head' || Key.endsWith('/identity')) { assert.equal(VersionId, Key + '/v1'); }
+                if (failure === 'cleanup' && Key.endsWith('/identity')) { throw Object.assign(new Error('SECRET'), { code: 'DeleteError' }); }
+                objects.delete(Key);
+            },
+        } as unknown as COS;
+        const expected = failure === 'head' ? /HeadError/ : failure === 'cancel' ? /cancelled/ : /UploadError/;
+        await assert.rejects(new CosArchiveStore(options, client).publish('job', directory, 'test.tar', async () => {}, controller.signal), error => {
+            assert(error instanceof Error);
+            assert.match(error.message, expected);
+            assert(!error.message.includes('SECRET'));
+            if (failure === 'cleanup') { assert.match(error.message, /分块上传清理失败.*DeleteError/); }
+            return true;
+        });
+        assert.deepEqual(aborted, failure === 'head' ? [] : ['backups/job/gzip']);
+        assert.deepEqual(deleted, ['backups/job/identity', 'backups/job/gzip']);
+        assert.equal(objects.size, failure === 'cleanup' ? 1 : 0);
+        await access(join(directory, 'backup.tar'));
+    }
 });
 
 test('queue persists COS references before cleanup; snapshots and redirects survive restart; failed upload retains files', async t => {
@@ -74,6 +135,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
             return { bucket: options.bucket, region: options.region, prefix: 'backups/example' };
         },
         async url(_archive, encoding, method) { return 'https://example.invalid/' + encoding + '?method=' + method; },
+        async discard() {},
     };
     const runner = async (_job: unknown, directory: string) => {
         await writeFile(join(directory, 'backup.tar'), 'archive');
@@ -118,7 +180,32 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     }
 });
 
-test('official SDK sends compressed bytes, MD5 and download headers over HTTP', async t => {
+test('a final write failure rolls back the verified archive and retains the local copy', async t => {
+    const directory = await temp_directory(t, 'tieba-cos-final-write-');
+    const archive = { bucket: options.bucket, region: options.region, prefix: 'backups/test' };
+    const discarded: typeof archive[] = [];
+    const queue = new JobQueue(directory, async (_job, dir) => {
+        await writeFile(join(dir, 'backup.tar'), 'archive');
+        await mkdir(join(dir, 'job.json.tmp'));
+        return { filename: 'backup.tar', floor_count: 1, image_count: 0, warnings: [] };
+    }, {
+        async publish() { return archive; },
+        async discard(archive) { discarded.push(archive); },
+        async url() { return ''; },
+    });
+    await queue.initialize();
+    const stopped = once(queue.failure, 'abort', { signal: AbortSignal.timeout(5000) });
+    const job = await queue.submit('123');
+    await stopped;
+    await assert.rejects(queue.close(), /EISDIR/);
+    assert.deepEqual(discarded, [archive]);
+    assert.equal(job.archive, undefined);
+    assert.equal(job.status, 'running');
+    assert.equal(await readFile(join(directory, job.id, 'backup.tar'), 'utf8'), 'archive');
+    assert.equal(JSON.parse(await readFile(join(directory, job.id, 'job.json'), 'utf8')).status, 'running');
+});
+
+test('official SDK sends compressed bytes and download headers, and deletes uploaded versions on rollback', async t => {
     const { createServer } = await import('node:http');
     const { createHash } = await import('node:crypto');
     const { gunzipSync } = await import('node:zlib');
@@ -127,7 +214,8 @@ test('official SDK sends compressed bytes, MD5 and download headers over HTTP', 
     const server = createServer(async (request, response) => {
         try {
             assert(request.headers.authorization?.includes('q-signature='));
-            const key = new URL(request.url || '/', 'http://localhost').pathname;
+            const url = new URL(request.url || '/', 'http://localhost');
+            const key = url.pathname;
             if (request.method === 'PUT') {
                 const chunks: Buffer[] = [];
                 for await (const chunk of request) { chunks.push(chunk); }
@@ -136,12 +224,16 @@ test('official SDK sends compressed bytes, MD5 and download headers over HTTP', 
                 assert.equal(request.headers['x-cos-acl'], 'private');
                 objects.set(key, { body, encoding: String(request.headers['content-encoding'] || 'identity'),
                     disposition: String(request.headers['content-disposition']) });
-                response.writeHead(200, { ETag: '"' + createHash('md5').update(body).digest('hex') + '"' });
+                response.writeHead(200, { ETag: '"' + createHash('md5').update(body).digest('hex') + '"', 'x-cos-version-id': 'v1' });
+            } else if (request.method === 'DELETE') {
+                assert.equal(url.searchParams.get('versionId'), 'v1');
+                assert(objects.delete(key));
+                response.writeHead(204);
             } else {
                 assert.equal(request.method, 'HEAD');
                 const object = objects.get(key);
                 assert(object);
-                response.writeHead(200, { 'Content-Length': object.body.length, ETag: '"test"',
+                response.writeHead(200, { 'Content-Length': key === '/backups/rollback/gzip' ? 0 : object.body.length, ETag: '"test"',
                     ...(object.encoding === 'identity' ? {} : { 'Content-Encoding': object.encoding }) });
             }
             response.end();
@@ -156,7 +248,8 @@ test('official SDK sends compressed bytes, MD5 and download headers over HTTP', 
         await writeFile(join(directory, 'backup.tar'), content);
         const client = new COS({ SecretId: options.secret_id, SecretKey: options.secret_key, Domain: `127.0.0.1:${address.port}`,
             Protocol: 'http:', UploadCheckContentMd5: true, Timeout: 2000 });
-        await new CosArchiveStore(options, client).publish('wire', directory, '备份.tar', async () => {}, new AbortController().signal);
+        const store = new CosArchiveStore(options, client);
+        await store.publish('wire', directory, '备份.tar', async () => {}, new AbortController().signal);
         assert.deepEqual(errors, []);
         assert.equal(objects.size, 2);
         for (const object of objects.values()) {
@@ -164,6 +257,9 @@ test('official SDK sends compressed bytes, MD5 and download headers over HTTP', 
             assert.deepEqual(decoded, content);
             assert(object.disposition.includes(encodeURIComponent('备份.tar')));
         }
+        await assert.rejects(store.publish('rollback', directory, '备份.tar', async () => {}, new AbortController().signal), /校验失败/);
+        assert.deepEqual([...objects.keys()], ['/backups/wire/identity', '/backups/wire/gzip']);
+        assert.deepEqual(errors, []);
     } finally {
         server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));

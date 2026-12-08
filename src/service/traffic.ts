@@ -4,11 +4,13 @@ import type { GetMonitorDataResponse } from 'tencentcloud-sdk-nodejs-monitor/ten
 import type { CosConfig } from './storage';
 import type { ServiceConfig } from './config';
 
+const failure_ttl_ms = 15000;
+
 export class TrafficLimitError extends Error {
     constructor() { super('服务器日流量已达限额'); }
 }
 export class TrafficUnavailableError extends Error {
-    constructor() { super('暂时无法核实服务器流量，请稍后再试'); }
+    constructor(readonly retry_after_ms = failure_ttl_ms) { super('暂时无法核实服务器流量，请稍后再试'); }
 }
 export interface TrafficGate {
     check(): Promise<void>;
@@ -44,11 +46,12 @@ export class DailyTrafficGate implements TrafficGate {
             const day = traffic_day(now);
             const until_midnight = day + day_ms - now;
             const cached = this.cached;
-            if (cached && cached.day === day && now >= cached.checked_at && now - cached.checked_at < this.interval) {
-                if (cached.failed) { throw new TrafficUnavailableError(); }
+            const ttl = cached?.failed ? Math.min(this.interval, failure_ttl_ms) : this.interval;
+            if (cached && cached.day === day && now >= cached.checked_at && now - cached.checked_at < ttl) {
+                const remaining = Math.min(cached.checked_at + ttl - now, until_midnight);
+                if (cached.failed) { throw new TrafficUnavailableError(remaining); }
                 if (cached.bytes >= this.limit) { throw new TrafficLimitError(); }
                 if (requested === undefined) { return 0; }
-                const remaining = Math.min(cached.checked_at + this.interval - now, until_midnight);
                 const seconds = Math.floor(remaining / 1000);
                 if (seconds >= 1) { return Math.min(requested, seconds); }
             }

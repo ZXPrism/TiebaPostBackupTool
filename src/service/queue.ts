@@ -4,12 +4,13 @@ import { statfsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config';
 import { parse_post_url, type Job, type Progress } from './model';
 import type { Runner } from './worker';
 import type { Post } from '../shared/types';
 import { ServiceLogger, type LogLevel } from './logging';
-import { remove_local_archive, type ArchiveStore } from './storage';
+import { remove_local_archive, type ArchiveStore, type StoredArchive } from './storage';
 import { record_progress } from './progress';
 
 export class QueueFullError extends Error {
@@ -24,6 +25,8 @@ export class DiskSpaceError extends Error {
 export class JobQueue {
     private readonly jobs = new Map<string, Job>();
     private readonly jobs_by_post = new Map<number, Job[]>();
+    private readonly admissions = new Map<number, Promise<Job>>();
+    private readonly fatal = new AbortController();
     private running = false;
     private stopped = false;
     private current?: AbortController;
@@ -37,45 +40,46 @@ export class JobQueue {
         await this.log('info', 'queue_initializing', {});
         for (const name of await readdir(this.root)) {
             if (!/^[a-f0-9-]{36}$/.test(name)) { continue; }
+            let job: Job;
             try {
-                const job = JSON.parse(await readFile(join(this.root, name, 'job.json'), 'utf8')) as Job;
+                job = JSON.parse(await readFile(join(this.root, name, 'job.json'), 'utf8')) as Job;
                 if (job.id !== name) { throw new Error('任务 ID 不匹配'); }
-                if (job.status === 'running' || job.status === 'queued') {
-                    job.status = 'failed';
-                    job.error = '服务在任务完成前停止，请重新提交';
-                    job.updated_at = new Date().toISOString();
-                    await this.save(job);
-                    await this.log('warn', 'interrupted', job.error, job.id);
-                }
-                if (['complete', 'partial'].includes(job.status) && (!job.title || !job.backup_date)) {
-                    try {
-                        const post = JSON.parse(await readFile(join(this.directory(job.id), 'post.json'), 'utf8')) as Post;
-                        job.title = post.title;
-                        job.backup_date = post.backup_date || job.updated_at;
-                    } catch (error) { await this.log('warn', 'backup_metadata_unavailable', error, job.id); }
-                }
-                this.jobs.set(job.id, job);
-                this.index_job(job);
             } catch (error) {
                 await this.log('warn', 'job_record_unreadable', { id: name, error });
+                continue;
             }
+            if (job.status === 'running' || job.status === 'queued') {
+                job.status = 'failed';
+                job.error = '服务在任务完成前停止，请重新提交';
+                job.updated_at = new Date().toISOString();
+                await this.save(job);
+                await this.log('warn', 'interrupted', job.error, job.id);
+            }
+            if (['complete', 'partial'].includes(job.status) && (!job.title || !job.backup_date)) {
+                try {
+                    const post = JSON.parse(await readFile(join(this.directory(job.id), 'post.json'), 'utf8')) as Post;
+                    job.title = post.title;
+                    job.backup_date = post.backup_date || job.updated_at;
+                } catch (error) { await this.log('warn', 'backup_metadata_unavailable', error, job.id); }
+            }
+            this.jobs.set(job.id, job);
+            this.index_job(job);
         }
         await this.log('info', 'queue_ready', { jobs: this.jobs.size });
         this.start();
     }
 
+    get failure(): AbortSignal { return this.fatal.signal; }
     get(id: string): Job | undefined { return this.jobs.get(id); }
     list(): Job[] { return [...this.jobs.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)); }
     for_post(post_id: number): Job[] {
         return [...(this.jobs_by_post.get(post_id) ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
     }
 
-    private index_job(job: Job): Job[] {
+    private index_job(job: Job): void {
         const jobs = this.jobs_by_post.get(job.post_id);
-        if (jobs) { jobs.push(job); return jobs; }
-        const first = [job];
-        this.jobs_by_post.set(job.post_id, first);
-        return first;
+        if (jobs) { jobs.push(job); }
+        else { this.jobs_by_post.set(job.post_id, [job]); }
     }
 
     directory(id: string): string { return join(this.root, id); }
@@ -92,32 +96,35 @@ export class JobQueue {
     async submit(input: unknown): Promise<Job> {
         if (this.stopped) { throw new Error('服务正在停止'); }
         const post = parse_post_url(input);
-        const previous = this.jobs_by_post.get(post.id)?.find(job => job.status === 'queued' || job.status === 'running');
+        const previous = this.admissions.get(post.id) ?? this.jobs_by_post.get(post.id)?.find(job => job.status === 'queued' || job.status === 'running');
         if (previous) { return previous; }
         await this.storage?.traffic?.check();
         if (this.stopped) { throw new Error('服务正在停止'); }
+        const admitting = this.admissions.get(post.id);
+        if (admitting) { return admitting; }
         const pending = [...this.jobs.values()].filter(job => job.status === 'queued' || job.status === 'running');
         const existing = pending.find(job => job.post_id === post.id);
         if (existing) {
             await this.log('debug', 'reused_pending_job', { post_id: post.id }, existing.id);
             return existing;
         }
-        if (pending.length >= config.max_pending) { throw new QueueFullError(); }
+        if (pending.length + this.admissions.size >= config.max_pending) { throw new QueueFullError(); }
         this.check_disk_space();
         const now = new Date().toISOString();
         const job: Job = {
             id: randomUUID(), post_id: post.id, url: post.url, status: 'queued',
             created_at: now, updated_at: now, progress: { stage: '排队中' }, warnings: [],
         };
-        this.jobs.set(job.id, job);
-        const history = this.index_job(job);
+        const admission = this.enqueue(job);
+        this.admissions.set(post.id, admission);
+        return admission;
+    }
+
+    private async enqueue(job: Job): Promise<Job> {
         try { await this.save(job); }
-        catch (error) {
-            this.jobs.delete(job.id);
-            history.splice(history.indexOf(job), 1);
-            if (!history.length) { this.jobs_by_post.delete(post.id); }
-            throw error;
-        }
+        finally { this.admissions.delete(job.post_id); }
+        this.jobs.set(job.id, job);
+        this.index_job(job);
         await this.log('info', 'queued', { post_id: job.post_id }, job.id);
         this.start();
         return job;
@@ -139,12 +146,24 @@ export class JobQueue {
         if (this.running || this.stopped) { return; }
         this.running = true;
         this.task = this.drain().catch(async error => {
-            await this.log('fatal', 'queue_stopped', error);
             this.stopped = true;
+            this.fatal.abort(error);
+            await this.log('fatal', 'queue_stopped', error);
         }).finally(() => {
             this.running = false;
             if (!this.stopped && this.list().some(job => job.status === 'queued')) { this.start(); }
         });
+    }
+
+    private async wait_for_traffic(signal: AbortSignal): Promise<void> {
+        while (this.storage?.traffic) {
+            signal.throwIfAborted();
+            try { await this.storage.traffic.check(); return; }
+            catch (error) {
+                if (!(error instanceof TrafficUnavailableError)) { throw error; }
+                await delay(error.retry_after_ms, undefined, { signal });
+            }
+        }
     }
 
     private async drain(): Promise<void> {
@@ -154,10 +173,13 @@ export class JobQueue {
             if (!job) { return; }
             const controller = new AbortController();
             this.current = controller;
-            const timer = setTimeout(() => controller.abort(new Error(`任务运行超过 ${config.job_timeout_ms / 60000} 分钟，已中止`)), config.job_timeout_ms);
+            let timer: NodeJS.Timeout | undefined;
+            let terminal: Job;
+            let archive: StoredArchive | undefined;
             try {
-                await this.storage?.traffic?.check();
+                await this.wait_for_traffic(controller.signal);
                 controller.signal.throwIfAborted();
+                timer = setTimeout(() => controller.abort(new Error(`任务运行超过 ${config.job_timeout_ms / 60000} 分钟，已中止`)), config.job_timeout_ms);
                 this.check_disk_space();
                 job.status = 'running';
                 job.updated_at = new Date().toISOString();
@@ -180,30 +202,39 @@ export class JobQueue {
                 controller.signal.throwIfAborted();
                 if (this.storage) {
                     await this.log('info', 'archive_upload_started', {}, job.id);
-                    job.archive = await this.storage.publish(job.id, this.directory(job.id), result.filename, update_progress, controller.signal);
-                    controller.signal.throwIfAborted();
+                    archive = await this.storage.publish(job.id, this.directory(job.id), result.filename, update_progress, controller.signal);
                     await this.log('info', 'archive_upload_verified', {}, job.id);
                 }
-                Object.assign(job, result);
-                job.status = result.warnings.length ? 'partial' : 'complete';
-                job.progress = { stage: job.status === 'partial' ? '部分完成' : '备份完成' };
-                await this.log(job.status === 'partial' ? 'warn' : 'info', job.status, result, job.id);
+                controller.signal.throwIfAborted();
+                const status = result.warnings.length ? 'partial' : 'complete';
+                terminal = { ...job, ...result, archive, status, progress: { stage: status === 'partial' ? '部分完成' : '备份完成' } };
             } catch (error) {
-                job.status = 'failed';
-                job.error = error instanceof Error ? error.message : String(error);
-                job.failure_reason = error instanceof PostUnavailableError ? 'post_unavailable' : error instanceof DiskSpaceError ? 'disk_space'
-                    : error instanceof TrafficLimitError ? 'traffic_limit' : error instanceof TrafficUnavailableError ? 'traffic_unavailable' : undefined;
-                job.progress = { stage: '备份失败' };
+                const reason = controller.signal.aborted ? controller.signal.reason : error;
+                const failure_reason = reason instanceof PostUnavailableError ? 'post_unavailable' : reason instanceof DiskSpaceError ? 'disk_space'
+                    : reason instanceof TrafficLimitError ? 'traffic_limit' : reason instanceof TrafficUnavailableError ? 'traffic_unavailable' : undefined;
+                terminal = { ...job, status: 'failed', error: reason instanceof Error ? reason.message : String(reason),
+                    failure_reason, progress: { stage: '备份失败' } };
                 await this.log('error', 'failed', error, job.id);
             } finally {
                 clearTimeout(timer);
                 this.current = undefined;
-                job.updated_at = new Date().toISOString();
-                await this.save(job);
-                if (job.archive && ['complete', 'partial'].includes(job.status)) {
-                    try { await remove_local_archive(this.directory(job.id)); }
-                    catch (error) { await this.log('warn', 'local_archive_cleanup_failed', error, job.id); }
+            }
+            terminal.updated_at = new Date().toISOString();
+            try {
+                await this.save(terminal);
+                Object.assign(job, terminal);
+            } finally {
+                if (archive && !job.archive) {
+                    try { await this.storage?.discard(archive); }
+                    catch (error) { await this.log('error', 'archive_cleanup_failed', error, job.id); }
                 }
+            }
+            if (job.status !== 'failed') {
+                await this.log(job.status === 'partial' ? 'warn' : 'info', job.status, terminal, job.id);
+            }
+            if (job.archive) {
+                try { await remove_local_archive(this.directory(job.id)); }
+                catch (error) { await this.log('warn', 'local_archive_cleanup_failed', error, job.id); }
             }
         }
     }
@@ -211,9 +242,11 @@ export class JobQueue {
     async close(): Promise<void> {
         this.stopped = true;
         this.current?.abort(new Error('服务正在停止，任务已中止'));
+        await Promise.allSettled(this.admissions.values());
         await this.task;
         await this.writes;
         await this.log('info', 'queue_closed', {});
         await this.logger.flush();
+        this.failure.throwIfAborted();
     }
 }

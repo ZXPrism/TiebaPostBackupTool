@@ -1,5 +1,6 @@
 import type { TrafficGate } from './traffic';
 import { createReadStream } from 'node:fs';
+import { addAbortListener } from 'node:events';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { config, type ServiceConfig } from './config';
@@ -17,6 +18,7 @@ export interface StoredArchive {
 export interface ArchiveStore {
     readonly traffic?: TrafficGate;
     publish(id: string, directory: string, filename: string, progress: (value: Progress) => Promise<void>, signal: AbortSignal): Promise<StoredArchive>;
+    discard(archive: StoredArchive): Promise<void>;
     url(archive: StoredArchive, encoding: Representation, method: 'GET' | 'HEAD'): Promise<string>;
 }
 export interface CosConfig { bucket: string; region: string; secret_id: string; secret_key: string }
@@ -36,6 +38,10 @@ function storage_error(action: string, error: unknown): Error {
     return new Error(`COS ${action}失败（HTTP ${Number(value?.statusCode) || 0}，${code}）`);
 }
 
+const slice_size = 8 * 1024 * 1024;
+const encodings = ['identity', 'gzip'] as const;
+type ArchiveObject = COS.ObjectParams & { VersionId?: string };
+
 export class CosArchiveStore implements ArchiveStore {
     private readonly client: COS;
     constructor(private readonly options: CosConfig, client?: COS, readonly traffic?: TrafficGate) {
@@ -47,7 +53,7 @@ export class CosArchiveStore implements ArchiveStore {
     async publish(id: string, directory: string, filename: string, progress: (value: Progress) => Promise<void>, signal: AbortSignal): Promise<StoredArchive> {
         const archive = { bucket: this.options.bucket, region: this.options.region, prefix: `backups/${id}` };
         const source = join(directory, 'backup.tar');
-        const files = await Promise.all((['identity', 'gzip'] as const).map(async encoding => {
+        const files = await Promise.all(encodings.map(async encoding => {
             const file = encoding === 'identity' ? source : await compressed_file(source, encoding, signal);
             return { encoding, file, size: (await stat(file)).size };
         }));
@@ -55,6 +61,8 @@ export class CosArchiveStore implements ArchiveStore {
         let completed = 0;
         let updates = Promise.resolve();
         let progress_error: unknown;
+        const attempted: ArchiveObject[] = [];
+        let multipart: COS.ObjectParams | undefined;
         const report = (current: number) => {
             updates = updates.then(() => progress({ stage: '上传备份', current, total }))
                 .catch(error => { progress_error ??= error; });
@@ -63,34 +71,25 @@ export class CosArchiveStore implements ArchiveStore {
         try {
             for (const file of files) {
                 signal.throwIfAborted();
-                const params = { Bucket: archive.bucket, Region: archive.region, Key: `${archive.prefix}/${file.encoding}` };
+                const params: ArchiveObject = { Bucket: archive.bucket, Region: archive.region, Key: `${archive.prefix}/${file.encoding}` };
                 // The SDK cannot calculate MD5 for the small-file ReadStream created by uploadFile.
                 // Multipart uploads calculate and verify each part separately.
                 let md5: string | undefined;
-                if (file.size <= 8 * 1024 * 1024) {
+                if (file.size <= slice_size) {
                     const hash = createHash('md5');
                     await pipeline(createReadStream(file.file), hash, { signal });
                     md5 = hash.digest('base64');
                 }
-                await new Promise<void>((resolve, reject) => {
-                    let task: string | undefined;
-                    const abort = () => {
-                        if (task) { this.client.cancelTask(task); }
-                        reject(signal.reason);
-                    };
-                    signal.addEventListener('abort', abort, { once: true });
-                    this.client.uploadFile({ ...params, Headers: md5 ? { 'Content-MD5': md5 } : undefined, FilePath: file.file, SliceSize: 8 * 1024 * 1024,
-                        ACL: 'private', ContentType: 'application/x-tar', ContentEncoding: file.encoding === 'identity' ? undefined : file.encoding,
-                        ContentDisposition: `attachment; filename="backup.tar"; filename*=UTF-8''${encodeURIComponent(filename)}`,
-                        CacheControl: 'private, no-store',
-                        onTaskReady: id => { task = id; if (signal.aborted) { abort(); } },
-                        onProgress: value => report(completed + Math.min(file.size, value.loaded)),
-                    }, error => {
-                        signal.removeEventListener('abort', abort);
-                        if (error) { reject(storage_error('上传', error)); } else { resolve(); }
-                    });
-                    if (signal.aborted) { abort(); }
-                });
+                signal.throwIfAborted();
+                attempted.push(params);
+                if (file.size > slice_size) { multipart = params; }
+                params.VersionId = await this.upload({ ...params, Headers: md5 ? { 'Content-MD5': md5 } : undefined, FilePath: file.file, SliceSize: slice_size,
+                    ACL: 'private', ContentType: 'application/x-tar', ContentEncoding: file.encoding === 'identity' ? undefined : file.encoding,
+                    ContentDisposition: `attachment; filename="backup.tar"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+                    CacheControl: 'private, no-store',
+                    onProgress: value => report(completed + Math.min(file.size, value.loaded)),
+                }, signal);
+                multipart = undefined;
                 signal.throwIfAborted();
                 const head = await this.client.headObject(params).catch(error => { throw storage_error('校验', error); });
                 if (Number(head.headers?.['content-length']) !== file.size
@@ -104,7 +103,63 @@ export class CosArchiveStore implements ArchiveStore {
             }
             signal.throwIfAborted();
             return archive;
+        } catch (error) {
+            const errors = await this.cleanup(attempted, multipart);
+            if (errors.length) {
+                throw new Error([error instanceof Error ? error.message : String(error), ...errors].join('；'), { cause: error });
+            }
+            throw error;
         } finally { await updates; }
+    }
+
+    private async upload(params: COS.UploadFileParams, signal: AbortSignal): Promise<string | undefined> {
+        let task: string | undefined;
+        let listener: Disposable | undefined;
+        try {
+            return await new Promise<string | undefined>((resolve, reject) => {
+                const abort = () => {
+                    if (!task) { return; }
+                    this.client.cancelTask(task);
+                    reject(signal.reason);
+                };
+                listener = addAbortListener(signal, abort);
+                this.client.uploadFile({ ...params, onTaskStart: ({ id }) => {
+                    task = id;
+                    // onTaskReady precedes registration. Let the SDK finish starting before cancellation.
+                    if (signal.aborted) { queueMicrotask(abort); }
+                } }, (error, result) => {
+                    if (signal.aborted) { reject(signal.reason); }
+                    else if (error) { reject(storage_error('上传', error)); }
+                    else { resolve(result?.VersionId); }
+                });
+            });
+        } finally { listener?.[Symbol.dispose](); }
+    }
+
+    private async cleanup(objects: ArchiveObject[], multipart?: COS.ObjectParams): Promise<string[]> {
+        const errors: string[] = [];
+        if (multipart) {
+            try {
+                const result = await this.client.abortUploadTask({ ...multipart, Level: 'file' });
+                if ('errorList' in result && Array.isArray(result.errorList) && result.errorList.length) {
+                    errors.push('COS 部分分块上传清理失败');
+                }
+            } catch (error) { errors.push(storage_error('清理分块上传', error).message); }
+        }
+        for (const object of objects) {
+            // A lost upload response may still have created a version. Use its ID when COS supplies one.
+            object.VersionId ??= (await this.client.headObject(object).catch(() => undefined))?.VersionId;
+            try { await this.client.deleteObject(object); }
+            catch (error) { errors.push(storage_error('删除对象', error).message); }
+        }
+        return errors;
+    }
+
+    async discard(archive: StoredArchive): Promise<void> {
+        const errors = await this.cleanup(encodings.map(encoding => ({
+            Bucket: archive.bucket, Region: archive.region, Key: `${archive.prefix}/${encoding}`,
+        })));
+        if (errors.length) { throw new Error(errors.join('；')); }
     }
 
     async url(archive: StoredArchive, encoding: Representation, method: 'GET' | 'HEAD'): Promise<string> {

@@ -1,4 +1,4 @@
-import { temp_directory, wait_for_job } from './helpers';
+import { temp_directory, wait_for_job, wait_until } from './helpers';
 import { create_viewer_html } from '../src/shared/viewer';
 import { write_tar } from '../src/service/archive';
 import { save_image, save_images } from '../src/service/images';
@@ -15,7 +15,7 @@ import { parse_post_url, type Job } from '../src/service/model';
 import { format_remaining_time } from '../src/shared/progress';
 import { active_backup, record_progress } from '../src/service/progress';
 import { allowed_url } from '../src/service/resource-url';
-import { JobQueue } from '../src/service/queue';
+import { JobQueue, QueueFullError } from '../src/service/queue';
 
 const bytes = await readFile('tests/regression/post.json');
 const baseline = JSON.parse(bytes.toString()) as Post;
@@ -337,6 +337,57 @@ test('queue serializes jobs, deduplicates pending posts, persists and recovers i
     assert.equal(restored.get(first.id)?.status, 'failed');
     assert.equal(restored.get(second.id)?.status, 'complete');
     await restored.close();
+});
+
+test('an initial save reserves capacity but an active drain cannot run or expose an unsaved job', async t => {
+    const root = await temp_directory(t, 'tieba-queue-save-');
+    let finish_first!: () => void, release_write!: () => void;
+    const first_running = new Promise<void>(resolve => { finish_first = resolve; });
+    const held_write = new Promise<void>(resolve => { release_write = resolve; });
+    const runs: number[] = [];
+    const queue = new JobQueue(root, async job => {
+        runs.push(job.post_id);
+        if (job.post_id === 123) { await first_running; }
+        return { filename: 'test.tar', floor_count: 1, image_count: 0, warnings: [] };
+    });
+    const original = config.max_pending;
+    config.max_pending = 2;
+    try {
+        await queue.initialize();
+        const first = await queue.submit('123');
+        await wait_until(() => runs.length === 1, 'first runner');
+        const persistence = queue as unknown as { save(job: Job): Promise<void> };
+        const save = persistence.save.bind(queue);
+        let held_id = '';
+        const mock = t.mock.method(persistence, 'save', async (job: Job) => {
+            if (job.post_id === 124 && job.status === 'queued') {
+                held_id = job.id; await held_write; throw new Error('initial write failed');
+            }
+            return save(job);
+        });
+        const submissions = Promise.allSettled([queue.submit('124'), queue.submit('124')]);
+        await wait_until(() => !!held_id, 'initial write');
+        await assert.rejects(queue.submit('125'), QueueFullError);
+        finish_first();
+        await wait_for_job(first);
+        assert.equal(queue.get(held_id), undefined);
+        assert.deepEqual(queue.for_post(124), []);
+        assert.deepEqual(runs, [123]);
+        release_write();
+        for (const result of await submissions) {
+            assert.equal(result.status, 'rejected');
+            assert.match(String(result.reason), /initial write failed/);
+        }
+        mock.mock.restore();
+        const retry = await queue.submit('124');
+        await wait_for_job(retry);
+        assert.deepEqual(runs, [123, 124]);
+        assert.notEqual(retry.id, held_id);
+    } finally {
+        finish_first(); release_write();
+        config.max_pending = original;
+        await queue.close();
+    }
 });
 
 test('queue keeps progress live and checkpoints phase transitions and long phases', async t => {
