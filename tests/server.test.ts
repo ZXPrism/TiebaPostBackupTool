@@ -1,4 +1,5 @@
-import { temp_directory, wait_for_job } from './helpers';
+import { create_snapshot } from '../src/service/snapshot';
+import { create_test_queue, temp_directory, test_backup, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -109,16 +110,10 @@ test('after SIGKILL exactly one concurrent restart acquires the data directory',
     }
 });
 
-test('lock acquisition respects live legacy owners and releases the handle if writing the PID fails', async t => {
+test('lock acquisition releases the handle if writing the PID fails', async t => {
     const directory = await temp_directory(t, 'tieba-lock-write-');
     const path = join(directory, 'server.lock');
-    await writeFile(path, String(process.ppid));
-    await assert.rejects(acquire_server_lock(path), /数据目录已被服务占用/);
-    assert.equal(await readFile(path, 'utf8'), String(process.ppid));
-    const old = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
-    await once(old, 'close');
-    await writeFile(path, String(old.pid));
-    const handle = await open(path);
+    const handle = await open(path, 'a');
     const prototype = Object.getPrototypeOf(handle);
     await handle.close();
     const failure = t.mock.method(prototype, 'writeFile', async () => { throw new Error('PID write failed'); });
@@ -151,7 +146,7 @@ test('a failed final job write exits the service and the next process recovers t
     await writeFile(preload, `import { JobQueue } from ${JSON.stringify(queue_module)};
         const initialize = JobQueue.prototype.initialize;
         JobQueue.prototype.initialize = function () {
-            this.runner = async () => ({ filename: 'backup.tar', floor_count: 1, image_count: 0 });
+            this.runner = async () => (${JSON.stringify(test_backup)});
             return initialize.call(this);
         };
         const save = JobQueue.prototype.save;
@@ -257,7 +252,6 @@ test('service rejects missing or invalid environment cookies before taking the d
 });
 
 test('configured base paths cover redirects, assets, queries, submissions, snapshots and downloads', async t => {
-    const { JobQueue } = await import('../src/service/queue');
     const { create_app } = await import('../src/service/http');
     const { rm } = await import('node:fs/promises');
     const post = JSON.parse(await readFile('tests/regression/post.json', 'utf8'));
@@ -265,11 +259,12 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
         const root = await temp_directory(t, 'tieba-prefix-');
         let release!: () => void;
         const hold = new Promise<void>(resolve => { release = resolve; });
-        const queue = new JobQueue(root, async (_job, directory) => {
+        const queue = create_test_queue(root, async (_job, directory) => {
             await hold;
             await writeFile(join(directory, 'post.json'), JSON.stringify(post));
+            await writeFile(join(directory, 'snapshot.json'), JSON.stringify(create_snapshot(post)));
             await writeFile(join(directory, 'backup.tar'), 'test archive');
-            return { filename: 'backup.tar', floor_count: 28, image_count: 20 };
+            return { title: post.title, backup_date: post.backup_date, filename: 'backup.tar', floor_count: 28, image_count: 20 };
         });
         await queue.initialize();
         const server = create_app(queue, prefix);
@@ -327,7 +322,6 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
             assert.deepEqual(await (await fetch(endpoint + '/post.json')).json(), post);
             assert.equal(await (await fetch(endpoint + '/download')).text(), 'test archive');
             const directory = queue.directory(result.backups[0].id);
-            await writeFile(join(directory, 'snapshot.json'), JSON.stringify(snapshot));
             await rm(join(directory, 'post.json'));
             assert.deepEqual(await (await fetch(endpoint + '/snapshot')).json(), snapshot);
         } finally {
@@ -340,11 +334,10 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
 });
 
 test('full queue exposes its actionable message but other submission failures stay generic', async t => {
-    const { JobQueue } = await import('../src/service/queue');
     const { create_app } = await import('../src/service/http');
     const { config } = await import('../src/service/config');
     const root = await temp_directory(t, 'tieba-full-queue-');
-    const queue = new JobQueue(root, async (_job, _directory, _progress, signal) => {
+    const queue = create_test_queue(root, async (_job, _directory, _progress, signal) => {
         await new Promise<void>((_resolve, reject) => {
             signal.throwIfAborted();
             signal.addEventListener('abort', () => reject(signal.reason), { once: true });

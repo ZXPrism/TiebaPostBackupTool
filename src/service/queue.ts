@@ -8,8 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config';
 import { parse_post_url, type Job, type Progress } from './model';
 import type { Runner } from './worker';
-import type { Post } from '../shared/types';
-import { ServiceLogger, type LogLevel } from './logging';
+import type { ServiceLogger, LogLevel } from './logging';
 import { remove_local_archive, type ArchiveStore, type StoredArchive } from './storage';
 import { record_progress } from './progress';
 
@@ -33,8 +32,8 @@ export class JobQueue {
     private task?: Promise<void>;
     private writes = Promise.resolve();
 
-    constructor(private readonly root: string, private readonly runner: Runner, readonly storage?: ArchiveStore,
-        private readonly logger = new ServiceLogger(root)) {}
+    constructor(private readonly root: string, private readonly logger: ServiceLogger,
+        private readonly runner: Runner, readonly storage?: ArchiveStore) {}
 
     async initialize(): Promise<void> {
         await this.log('info', 'queue_initializing', {});
@@ -54,13 +53,6 @@ export class JobQueue {
                 job.updated_at = new Date().toISOString();
                 await this.save(job);
                 await this.log('warn', 'interrupted', job.error, job.id);
-            }
-            if (['complete', 'partial'].includes(job.status) && (!job.title || !job.backup_date)) {
-                try {
-                    const post = JSON.parse(await readFile(join(this.directory(job.id), 'post.json'), 'utf8')) as Post;
-                    job.title = post.title;
-                    job.backup_date = post.backup_date || job.updated_at;
-                } catch (error) { await this.log('warn', 'backup_metadata_unavailable', error, job.id); }
             }
             this.jobs.set(job.id, job);
             this.index_job(job);
@@ -210,7 +202,7 @@ export class JobQueue {
             } catch (error) {
                 const reason = controller.signal.aborted ? controller.signal.reason : error;
                 const failure_reason = reason instanceof PostUnavailableError ? 'post_unavailable' : reason instanceof DiskSpaceError ? 'disk_space'
-                    : reason instanceof TrafficLimitError ? 'traffic_limit' : reason instanceof TrafficUnavailableError ? 'traffic_unavailable' : undefined;
+                    : reason instanceof TrafficLimitError ? 'traffic_limit' : undefined;
                 terminal = { ...job, status: 'failed', error: reason instanceof Error ? reason.message : String(reason),
                     failure_reason, progress: { stage: '备份失败' } };
                 await this.log('error', 'failed', error, job.id);

@@ -1,4 +1,6 @@
-import { temp_directory, wait_for_job } from './helpers';
+import type { ExportedPost } from '../src/shared/types';
+import { create_snapshot } from '../src/service/snapshot';
+import { create_test_queue, temp_directory, test_backup, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -8,7 +10,6 @@ import { join } from 'node:path';
 import COS from 'cos-nodejs-sdk-v5';
 import { cos_config, CosArchiveStore, type ArchiveStore } from '../src/service/storage';
 import { config } from '../src/service/config';
-import { JobQueue } from '../src/service/queue';
 import { create_app } from '../src/service/http';
 
 const options = { bucket: 'example-1234567890', region: 'ap-guangzhou', secret_id: 'test-id', secret_key: 'test-key' };
@@ -126,7 +127,7 @@ test('a failed or aborted multipart gzip upload rolls back both keys and its unf
 
 test('queue persists COS references before cleanup; snapshots and redirects survive restart; failed upload retains files', async t => {
     const directory = await temp_directory(t, 'tieba-store-');
-    const post = await readFile('tests/regression/post.json', 'utf8');
+    const post = JSON.parse(await readFile('tests/regression/post.json', 'utf8')) as ExportedPost;
     let fail = false;
     const storage: ArchiveStore = {
         async publish(_id, directory) {
@@ -139,10 +140,11 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     };
     const runner = async (_job: unknown, directory: string) => {
         await writeFile(join(directory, 'backup.tar'), 'archive');
-        await writeFile(join(directory, 'post.json'), post);
-        return { filename: 'backup.tar', floor_count: 28, image_count: 20 };
+        await writeFile(join(directory, 'post.json'), JSON.stringify(post));
+        await writeFile(join(directory, 'snapshot.json'), JSON.stringify(create_snapshot(post)));
+        return { title: post.title, backup_date: post.backup_date, filename: 'backup.tar', floor_count: 28, image_count: 20 };
     };
-    const queue = new JobQueue(directory, runner, storage);
+    const queue = create_test_queue(directory, runner, storage);
     await queue.initialize();
     const job = await queue.submit('3022463586');
     await wait_for_job(job);
@@ -152,9 +154,7 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     assert(record.archive);
     await assert.rejects(access(join(directory, job.id, 'backup.tar')));
     await access(join(directory, job.id, 'post.json'));
-    // Older workers published partial archives when an image download failed.
-    await writeFile(join(directory, job.id, 'job.json'), JSON.stringify({ ...record, status: 'partial', warnings: ['图片下载失败'] }));
-    const restored = new JobQueue(directory, runner, storage);
+    const restored = create_test_queue(directory, runner, storage);
     await restored.initialize();
     const server = create_app(restored, '/tpbt');
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -164,7 +164,8 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     const endpoint = `${api}/jobs/${job.id}`;
     try {
         const history = await (await fetch(`${api}/posts?url=${job.post_id}`)).json();
-        assert.equal(history.backups[0].partial, true);
+        assert.deepEqual(history.backups, [{ id: job.id, title: post.title, backup_date: post.backup_date,
+            filename: 'backup.tar', floor_count: 28, image_count: 20 }]);
         const snapshot = await (await fetch(endpoint + '/snapshot')).json();
         assert.equal(snapshot.floors.length, 5);
         const response = await fetch(endpoint + '/download', { redirect: 'manual', headers: { 'Accept-Encoding': 'gzip' } });
@@ -189,10 +190,10 @@ test('a final write failure rolls back the verified archive and retains the loca
     const directory = await temp_directory(t, 'tieba-cos-final-write-');
     const archive = { bucket: options.bucket, region: options.region, prefix: 'backups/test' };
     const discarded: typeof archive[] = [];
-    const queue = new JobQueue(directory, async (_job, dir) => {
+    const queue = create_test_queue(directory, async (_job, dir) => {
         await writeFile(join(dir, 'backup.tar'), 'archive');
         await mkdir(join(dir, 'job.json.tmp'));
-        return { filename: 'backup.tar', floor_count: 1, image_count: 0 };
+        return test_backup;
     }, {
         async publish() { return archive; },
         async discard(archive) { discarded.push(archive); },

@@ -23,10 +23,9 @@ function post_backups(queue: JobQueue, post: { id: number; url: string }, watch?
         last_attempt_failed: previous?.status === 'failed',
         failure_reason: previous?.status === 'failed' ? previous.failure_reason : undefined };
     if (active && active.id === watch) { return update; }
-    const backups = jobs.filter(job => job.status === 'complete' || job.status === 'partial').map(job => ({
-        id: job.id, title: job.title || `贴子 ${post.id}`, backup_date: job.backup_date || job.updated_at,
-        filename: job.filename || 'backup.tar', floor_count: job.floor_count, image_count: job.image_count,
-        partial: job.status === 'partial',
+    const backups = jobs.filter(job => job.status === 'complete').map(job => ({
+        id: job.id, title: job.title, backup_date: job.backup_date,
+        filename: job.filename, floor_count: job.floor_count, image_count: job.image_count,
     })).sort((a, b) => b.backup_date.localeCompare(a.backup_date));
     return { ...update, backups };
 }
@@ -115,7 +114,7 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
             if (match && (request.method === 'GET' || request.method === 'HEAD')) {
                 const job = queue.get(match[1]);
                 if (!job) { json(response, 404, { error: '任务不存在' }); return; }
-                if (!['complete', 'partial'].includes(job.status)) {
+                if (job.status !== 'complete') {
                     json(response, 409, { error: '任务尚未生成可下载的备份' }); return;
                 }
                 if (match[2] === 'snapshot') {
@@ -145,7 +144,7 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
                 const sent_file = encoding === 'identity' ? file : await compressed_file(file, encoding);
                 const info = await stat(sent_file);
                 if (encoding !== 'identity') { response.setHeader('Content-Encoding', encoding); }
-                const filename = is_json ? 'post.json' : job.filename || 'backup.tar';
+                const filename = is_json ? 'post.json' : job.filename;
                 response.writeHead(200, {
                     'Content-Type': is_json ? 'application/json' : 'application/x-tar',
                     'Content-Length': info.size,

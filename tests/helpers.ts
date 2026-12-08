@@ -4,6 +4,18 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Job } from '../src/service/model';
+import { JobQueue } from '../src/service/queue';
+import { ServiceLogger } from '../src/service/logging';
+import type { Runner } from '../src/service/worker';
+import type { ArchiveStore } from '../src/service/storage';
+
+export const test_backup = {
+    title: '测试备份', backup_date: '2026-10-21T13:12:11.772Z', filename: 'backup.tar', floor_count: 1, image_count: 0,
+};
+
+export function create_test_queue(root: string, runner: Runner, storage?: ArchiveStore): JobQueue {
+    return new JobQueue(root, new ServiceLogger(root), runner, storage);
+}
 
 export async function temp_directory(t: TestContext, prefix: string): Promise<string> {
     const directory = await mkdtemp(join(tmpdir(), prefix));

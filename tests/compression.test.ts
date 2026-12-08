@@ -1,4 +1,4 @@
-import { temp_directory, wait_for_job } from './helpers';
+import { create_test_queue, temp_directory, test_backup, wait_for_job } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { compressed_file, negotiate_encoding } from '../src/service/compression';
 import { create_app } from '../src/service/http';
-import { JobQueue } from '../src/service/queue';
 import { write_tar } from '../src/service/archive';
 
 function raw(url: string, headers: Record<string, string> = {}, method = 'GET') {
@@ -76,10 +75,10 @@ test('download routes send cached encoded bytes while preserving filenames and c
     const json = JSON.stringify({ text: '测试内容'.repeat(10000) });
     await write_tar(join(root, 'source.tar'), { 'post.json': json });
     const archive = await readFile(join(root, 'source.tar'));
-    const queue = new JobQueue(root, async (_job, directory) => {
+    const queue = create_test_queue(root, async (_job, directory) => {
         await writeFile(join(directory, 'post.json'), json);
         await writeFile(join(directory, 'backup.tar'), archive);
-        return { filename: '测试备份.tar', floor_count: 1, image_count: 0 };
+        return { ...test_backup, filename: '测试备份.tar' };
     });
     await queue.initialize();
     const server = create_app(queue);
@@ -93,7 +92,7 @@ test('download routes send cached encoded bytes while preserving filenames and c
         assert.equal(job.status, 'complete');
         // Simulate an existing archive: no cache was prepared by its runner.
         for (const endpoint of ['download', 'post.json']) {
-            const url = `${origin}/api/jobs/${job.id}/${endpoint}`;
+            const url: string = `${origin}/api/jobs/${job.id}/${endpoint}`;
             const original = endpoint === 'download' ? archive : Buffer.from(json);
             for (const encoding of ['gzip']) {
                 const headers = { 'Accept-Encoding': encoding };

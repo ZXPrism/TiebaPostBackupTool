@@ -71,9 +71,9 @@ export function regression_report(expected: Post, actual: Post, options: Regress
         /^\$\.floor_list\[\d+\]\.(?:comment|sub_comment_list\[\d+\])\.content$/.test(difference.path)
         && typeof difference.expected === 'string' && typeof difference.actual === 'string'
         && normalize_content_spaces(difference.expected) === normalize_content_spaces(difference.actual));
-    const valid_date = (value: unknown) => value === undefined || (typeof value === 'string'
+    const valid_date = (value: unknown) => typeof value === 'string'
         && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
-        && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value);
+        && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
     const accepted_backup_date_differences = options.strict ? [] : comparison.filter(difference =>
         difference.path === '$.backup_date' && valid_date(difference.expected) && valid_date(difference.actual));
     const accepted_url_time_differences = options.strict ? [] : comparison.filter(diff => is_url_time_difference(diff, expected, actual));

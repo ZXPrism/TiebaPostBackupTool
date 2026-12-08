@@ -275,8 +275,7 @@ function render(result: PostBackups, refresh_backups: boolean): void {
         ? '贴子无法访问，可能已被删除。请检查贴子链接或 ID。'
         : result.failure_reason === 'disk_space' ? '服务器磁盘空间不足，暂时无法开始备份'
             : result.failure_reason === 'traffic_limit' ? '服务器日流量已达限额'
-                : result.failure_reason === 'traffic_unavailable' ? '暂时无法核实服务器流量，请稍后再试'
-                    : '未能完成备份，未生成新的备份结果。';
+                : '未能完成备份，未生成新的备份结果。';
     if (show_failure) { notify(''); }
     render_active(show_failure ? undefined : result.active);
     if (!refresh_backups) { return; }
@@ -291,8 +290,7 @@ function render(result: PostBackups, refresh_backups: boolean): void {
         const date = node('time', `备份时间：${new Date(backup.backup_date).toLocaleString('zh-CN')}`, 'meta');
         date.dateTime = backup.backup_date;
         card.append(date);
-        if (backup.partial) { card.append(node('p', '此份备份内容不完整。', 'hint')); }
-        if (backup.floor_count !== undefined) { card.append(node('p', `${backup.floor_count} 个楼层 · ${backup.image_count ?? 0} 张图片`, 'meta')); }
+        card.append(node('p', `${backup.floor_count} 个楼层 · ${backup.image_count} 张图片`, 'meta'));
         card.append(preview(backup));
         const actions = node('div', '', 'actions');
         const button = node('button', '下载备份');

@@ -1,11 +1,11 @@
-import { temp_directory, wait_for_job, wait_until } from './helpers';
+import { create_snapshot } from '../src/service/snapshot';
+import { create_test_queue, temp_directory, test_backup, wait_for_job, wait_until } from './helpers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DailyTrafficGate, TrafficLimitError, TrafficUnavailableError, sum_traffic, traffic_day } from '../src/service/traffic';
 import { config } from '../src/service/config';
-import { JobQueue } from '../src/service/queue';
 import { create_app } from '../src/service/http';
 import { CosArchiveStore, type ArchiveStore } from '../src/service/storage';
 
@@ -156,10 +156,12 @@ test('quota blocks dispatch and every download route while current work and prev
     let release!: () => void, started!: () => void;
     const running = new Promise<void>(resolve => { started = resolve; });
     const hold = new Promise<void>(resolve => { release = resolve; });
-    const queue = new JobQueue(root, async (_job, directory) => {
+    const queue = create_test_queue(root, async (_job, directory) => {
         calls++; started(); await hold;
-        await writeFile(join(directory, 'post.json'), await readFile('tests/regression/post.json'));
-        return { filename: 'backup.tar', floor_count: 1, image_count: 0 };
+        const post = await readFile('tests/regression/post.json', 'utf8');
+        await writeFile(join(directory, 'post.json'), post);
+        await writeFile(join(directory, 'snapshot.json'), JSON.stringify(create_snapshot(JSON.parse(post))));
+        return test_backup;
     }, storage);
     await queue.initialize();
     const server = create_app(queue);
@@ -184,7 +186,7 @@ test('quota blocks dispatch and every download route while current work and prev
         assert.equal(calls, 1);
         for (const path of ['download', 'download-url', 'post.json']) {
             for (const method of ['GET', 'HEAD']) {
-                const response = await fetch(`${origin}/api/jobs/${first.id}/${path}`, { method, redirect: 'manual' });
+                const response: Response = await fetch(`${origin}/api/jobs/${first.id}/${path}`, { method, redirect: 'manual' });
                 assert.equal(response.status, 503);
                 assert.equal(response.headers.get('location'), null);
                 if (method === 'GET') { assert.deepEqual(await response.json(), { error: '服务器日流量已达限额' }); }
@@ -209,8 +211,8 @@ test('awaiting the traffic check cannot bypass pending-job deduplication or queu
     config.max_pending = 1;
     let release!: () => void;
     const hold = new Promise<void>(resolve => { release = resolve; });
-    const queue = new JobQueue(root, async () => {
-        await hold; return { filename: 'test.tar', floor_count: 1, image_count: 0 };
+    const queue = create_test_queue(root, async () => {
+        await hold; return test_backup;
     }, { traffic: { async check() { await new Promise(resolve => setTimeout(resolve, 5)); }, expires_seconds: async value => value },
         async publish() { return { bucket: 'test', region: 'test', prefix: 'test' }; }, async discard() {}, async url() { return ''; } });
     try {
@@ -227,9 +229,9 @@ test('an admitted job stays queued through a transient Monitor outage and runs o
     const root = await temp_directory(t, 'tieba-monitor-outage-');
     let checks = 0, runs = 0;
     let recovered = false;
-    const queue = new JobQueue(root, async () => {
+    const queue = create_test_queue(root, async () => {
         runs++;
-        return { filename: 'backup.tar', floor_count: 1, image_count: 0 };
+        return test_backup;
     }, {
         traffic: { async check() {
             if (++checks > 1 && !recovered) { throw new TrafficUnavailableError(5); }

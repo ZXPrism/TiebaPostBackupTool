@@ -3,6 +3,7 @@ import { write_tar, type ArchiveFile } from './archive';
 import { stat, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { finalize_post } from '../shared/post';
+import type { BackupSummary } from '../shared/service-contract';
 import { create_snapshot } from './snapshot';
 import { allowed_url } from './resource-url';
 import { config } from './config';
@@ -14,15 +15,7 @@ import type { Log } from './logging';
 import { HttpTransportError, open_http_session, type HttpSession } from './transport';
 import { save_image, save_images } from './images';
 
-export interface WorkerResult {
-    title?: string;
-    backup_date?: string;
-    filename: string;
-    floor_count: number;
-    image_count: number;
-}
-
-export type Runner = (job: Job, directory: string, progress: (value: Progress) => Promise<void>, signal: AbortSignal, log?: Log) => Promise<WorkerResult>;
+export type Runner = (job: Job, directory: string, progress: (value: Progress) => Promise<void>, signal: AbortSignal, log?: Log) => Promise<Omit<BackupSummary, 'id'>>;
 
 async function* fetch_image(context: HttpSession, original: string, post_url: string, before_request: () => Promise<void>): AsyncGenerator<Uint8Array> {
     let url = new URL(original, post_url).href;
@@ -112,14 +105,14 @@ export function create_runner(
             signal.throwIfAborted();
             await progress({ stage: '整理图片' });
             const image_count = Object.keys(saved_images).length;
-            post.backup_date = new Date().toISOString();
-            await writeFile(post_path + '.tmp', JSON.stringify(post, null, 2));
+            const exported = { ...post, backup_date: new Date().toISOString() };
+            await writeFile(post_path + '.tmp', JSON.stringify(exported, null, 2));
             await rename(post_path + '.tmp', post_path);
             await writeFile(join(directory, 'snapshot.json'), JSON.stringify(create_snapshot(post)));
             await progress({ stage: '打包文件' });
             const files: Record<string, string | ArchiveFile> = {
                 'post.json': { path: post_path, size: (await stat(post_path)).size },
-                'viewer.html': create_viewer_html(post),
+                'viewer.html': create_viewer_html(exported),
                 'report.json': JSON.stringify({ backend: 'api', notes, floor_count: floors.length, image_count }, null, 2),
             };
             for (const [name, file] of Object.entries(saved_images)) { files[`images/${name}`] = file; }
@@ -130,7 +123,7 @@ export function create_runner(
             await progress({ stage: '准备下载文件' });
             await compressed_file(join(directory, 'backup.tar'), 'gzip', signal);
             return {
-                title: post.title, backup_date: post.backup_date,
+                title: post.title, backup_date: exported.backup_date,
                 filename: `${post.tieba_name.replace(/[^\p{L}\p{N}_. -]/gu, '_')}_${post.id}.tar`,
                 floor_count: floors.length, image_count,
             };

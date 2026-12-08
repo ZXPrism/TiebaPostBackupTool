@@ -1,4 +1,4 @@
-import { temp_directory, wait_for_job, wait_until } from './helpers';
+import { create_test_queue, temp_directory, test_backup, wait_for_job, wait_until } from './helpers';
 import { create_viewer_html } from '../src/shared/viewer';
 import { write_tar } from '../src/service/archive';
 import { save_image, save_images } from '../src/service/images';
@@ -11,17 +11,17 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import type { Post } from '../src/shared/types';
+import type { ExportedPost, Post } from '../src/shared/types';
 import { compare_posts, live_regression_report, regression_report } from '../src/shared/regression';
 import { finalize_post } from '../src/shared/post';
 import { parse_post_url, type Job } from '../src/service/model';
 import { format_remaining_time } from '../src/shared/progress';
 import { active_backup, record_progress } from '../src/service/progress';
 import { allowed_url } from '../src/service/resource-url';
-import { JobQueue, QueueFullError } from '../src/service/queue';
+import { type JobQueue, QueueFullError } from '../src/service/queue';
 
 const bytes = await readFile('tests/regression/post.json');
-const baseline = JSON.parse(bytes.toString()) as Post;
+const baseline = JSON.parse(bytes.toString()) as ExportedPost;
 
 test('phase time estimates survive serialization and include stalls, retries and changing totals', () => {
     const job: Job = { id: 'timing', post_id: 123, url: 'https://tieba.baidu.com/p/123', status: 'running',
@@ -89,9 +89,9 @@ test('saved backup date drives the viewer and is explicitly accounted for in reg
     assert.deepEqual(report.accepted_backup_date_differences, [{ path: '$.backup_date', expected: baseline.backup_date, actual: post.backup_date }]);
     assert.equal(report.strict_differences.length, 1);
     assert.equal(regression_report(baseline, post, { strict: true }).differences.length, 1);
-    assert.deepEqual(regression_report(post, { ...post, backup_date: '2026-10-14T00:00:00.000Z' }).differences, []);
-    for (const backup_date of ['', 'invalid', '2026-02-30T00:00:00.000Z']) {
-        assert.equal(regression_report(baseline, { ...post, backup_date }).differences.length, 1);
+    for (const backup_date of [undefined, '', 'invalid', '2026-02-30T00:00:00.000Z']) {
+        const invalid = { ...post, backup_date };
+        assert.equal(regression_report(baseline, invalid).differences.length, 1);
     }
     assert.equal(regression_report(baseline, { ...post, title: 'changed' }).differences.length, 1);
     assert.equal(baseline.backup_date, '2026-10-21T13:12:11.772Z');
@@ -369,12 +369,12 @@ test('queue serializes jobs, deduplicates pending posts, persists and recovers i
     const root = await temp_directory(t, 'tieba-queue-');
     let active = 0;
     let peak = 0;
-    const queue = new JobQueue(root, async (_job, _directory, progress) => {
+    const queue = create_test_queue(root, async (_job, _directory, progress) => {
         active++; peak = Math.max(peak, active);
         await progress({ stage: 'testing' });
         await new Promise(resolve => setTimeout(resolve, 30));
         active--;
-        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
+        return test_backup;
     });
     await queue.initialize();
     const first = await queue.submit('123');
@@ -386,7 +386,7 @@ test('queue serializes jobs, deduplicates pending posts, persists and recovers i
     await queue.close();
     await mkdir(join(root, first.id), { recursive: true });
     await writeFile(join(root, first.id, 'job.json'), JSON.stringify({ ...first, status: 'running' }));
-    const restored = new JobQueue(root, async () => { throw new Error('Should not rerun interrupted job'); });
+    const restored = create_test_queue(root, async () => { throw new Error('Should not rerun interrupted job'); });
     await restored.initialize();
     assert.equal(restored.get(first.id)?.status, 'failed');
     assert.equal(restored.get(second.id)?.status, 'complete');
@@ -399,10 +399,10 @@ test('an initial save reserves capacity but an active drain cannot run or expose
     const first_running = new Promise<void>(resolve => { finish_first = resolve; });
     const held_write = new Promise<void>(resolve => { release_write = resolve; });
     const runs: number[] = [];
-    const queue = new JobQueue(root, async job => {
+    const queue = create_test_queue(root, async job => {
         runs.push(job.post_id);
         if (job.post_id === 123) { await first_running; }
-        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
+        return test_backup;
     });
     const original = config.max_pending;
     config.max_pending = 2;
@@ -448,7 +448,7 @@ test('queue keeps progress live and checkpoints phase transitions and long phase
     const root = await temp_directory(t, 'tieba-checkpoint-');
     let elapsed = 0;
     t.mock.method(performance, 'now', () => elapsed);
-    const queue = new JobQueue(root, async (job, directory, progress) => {
+    const queue: JobQueue = create_test_queue(root, async (job, directory, progress) => {
         const persisted = async () => JSON.parse(await readFile(join(directory, 'job.json'), 'utf8')) as Job;
         await progress({ stage: '下载图片', current: 0, total: 100 });
         for (let current = 1; current <= 50; current++) {
@@ -461,7 +461,7 @@ test('queue keeps progress live and checkpoints phase transitions and long phase
         assert.equal((await persisted()).progress.current, 51);
         await progress({ stage: '打包文件' });
         assert.equal((await persisted()).progress.stage, '打包文件');
-        return { filename: 'test.tar', floor_count: 1, image_count: 100 };
+        return { ...test_backup, image_count: 100 };
     });
     await queue.initialize();
     const job = await queue.submit('123');
@@ -481,9 +481,9 @@ test('restart cancels persisted queued jobs without running them and records the
     await mkdir(join(root, id));
     await writeFile(join(root, id, 'job.json'), JSON.stringify({ id, post_id: 123, status: 'queued' }));
     let runs = 0;
-    const queue = new JobQueue(root, async () => {
+    const queue = create_test_queue(root, async () => {
         runs++;
-        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
+        return test_backup;
     });
     try {
         await queue.initialize();
@@ -539,9 +539,9 @@ test('disk threshold rejects new submissions and queued work without interruptin
     const running = new Promise<void>(resolve => { started = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
     let calls = 0;
-    const queue = new JobQueue(root, async () => {
+    const queue = create_test_queue(root, async () => {
         calls++; started(); await gate;
-        return { filename: 'test.tar', floor_count: 1, image_count: 0 };
+        return test_backup;
     });
     try {
         await queue.initialize();
@@ -595,7 +595,7 @@ test('viewer owner filter identifies accounts across display names and URL times
             sub_comment_list: [comment('其他人', 'https://tieba.baidu.com/home/main?id=other')] },
         { index: 3, comment: comment('楼主原名', 'https://tieba.baidu.com/home/main?id=other') },
     ];
-    const data = (post: Post) => {
+    const data = (post: ExportedPost) => {
         const match = create_viewer_html(post).match(/const post = (.+);/);
         assert(match);
         return JSON.parse(match[1]);
@@ -605,10 +605,6 @@ test('viewer owner filter identifies accounts across display names and URL times
     assert.deepEqual(embedded.owner_floor_indexes, [1, 2]);
     assert.deepEqual(embedded.floor_list, floor_list);
     assert.equal(embedded.floor_list[1].sub_comment_list[0].author, '其他人');
-    assert.deepEqual(data({ ...post, floor_list: [
-        { index: 1, comment: comment('旧备份楼主') }, { index: 2, comment: comment('别人') },
-        { index: 3, comment: comment('旧备份楼主') },
-    ] }).owner_floor_indexes, [1, 3]);
     const guest = { ...comment('192.0.2.*'), is_guest: true };
     assert.deepEqual(data({ ...post, floor_list: [
         { index: 1, comment: guest }, { index: 2, comment: guest }, { index: 3, comment: comment(guest.author) },

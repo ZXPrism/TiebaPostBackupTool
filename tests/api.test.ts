@@ -1,4 +1,4 @@
-import { read_tar_entries, temp_directory, wait_for_job, wait_until } from './helpers';
+import { create_test_queue, read_tar_entries, temp_directory, wait_for_job, wait_until } from './helpers';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -11,9 +11,8 @@ import { compare_posts, normalize_content_spaces, regression_report } from '../s
 import { create_api_request, RequestPacer, sign_form } from '../src/service/api';
 import type { HttpClient, HttpResponse, HttpSession } from '../src/service/transport';
 import { create_runner } from '../src/service/worker';
-import { JobQueue } from '../src/service/queue';
 import { config } from '../src/service/config';
-import type { Post } from '../src/shared/types';
+import type { ExportedPost, Post } from '../src/shared/types';
 import type { Progress } from '../src/shared/progress';
 import type { PostBackups } from '../src/shared/service-contract';
 
@@ -25,7 +24,7 @@ after(() => { config.image_batch_delay_ms = batch_delay; });
 const fixtures = JSON.parse(await readFile('tests/regression/api-responses.json', 'utf8')) as {
     path: string; parameters: Record<string, string>; response: Record<string, unknown>;
 }[];
-const baseline = JSON.parse(await readFile('tests/regression/post.json', 'utf8')) as Post;
+const baseline = JSON.parse(await readFile('tests/regression/post.json', 'utf8')) as ExportedPost;
 const signal = new AbortController().signal;
 const progress = async () => undefined;
 
@@ -58,8 +57,7 @@ test('recorded API responses: cursor pages, nested pages, complete content and s
         ['image_12.jpg', 'image_13.jpg'], ['image_14.jpg', 'image_15.jpg'],
         ['image_16.jpg', 'image_17.jpg'], ['image_20.jpg', 'image_21.jpg'],
     ]);
-    const recorded = structuredClone(baseline);
-    delete recorded.backup_date;
+    const { backup_date: _backup_date, ...recorded } = structuredClone(baseline);
     recorded.image_map = Object.fromEntries(Object.entries(baseline.image_map ?? {}).map(([url, name]) => [recorded_time(url), name]));
     for (const floor of recorded.floor_list) {
         if (floor.comment.homepage_url) { floor.comment.homepage_url = recorded_time(floor.comment.homepage_url); }
@@ -77,7 +75,8 @@ test('recorded API responses: cursor pages, nested pages, complete content and s
         }
     }
     assert.deepEqual(actual, expected);
-    assert.deepEqual(regression_report(baseline, actual).differences, compare_posts(recorded, expected));
+    const exported = { ...actual, backup_date: baseline.backup_date };
+    assert.deepEqual(regression_report(baseline, exported).differences, compare_posts(recorded, expected));
     assert.equal(actual.comment_cnt, baseline.comment_cnt);
 });
 
@@ -277,10 +276,7 @@ test('only a leading nested reply target is separated from the archived body for
     assert.equal(special.reply_to_author, label);
     assert.equal(special.reply_to_homepage_url, href);
 
-    const legacy = { ...special, reply_to_author: '@A&amp;B&lt;&gt;&quot;&#39; &amp;amp;', reply_to_homepage_url: href.replace('&', '&amp;') };
-    const inline = { ...recorded, reply_to_author: undefined, reply_to_homepage_url: undefined };
-    const stale = { ...special, content: sentence.content };
-    const post = { ...metadata, floor_list: [{ ...floors[0], sub_comment_list: [recorded, special, sentence, legacy, inline, stale] }] };
+    const post = { ...metadata, backup_date: baseline.backup_date, floor_list: [{ ...floors[0], sub_comment_list: [recorded, special, sentence] }] };
     const html = create_viewer_html(post);
     const embedded = html.match(/const post = (.+);/);
     assert(embedded);
@@ -289,9 +285,9 @@ test('only a leading nested reply target is separated from the archived body for
     assert(displayed.sub_comment_list);
     assert.deepEqual(displayed.sub_comment_list.map(reply => reply.content), [
         render_api_content(shadow.content.slice(3)), ' 正文', render_api_content(ordinary),
-        ' 正文', render_api_content(shadow.content), render_api_content(ordinary),
     ]);
-    assert.deepEqual(displayed.sub_comment_list[3], displayed.sub_comment_list[1]);
+    assert.equal(displayed.sub_comment_list[1].reply_to_author, label);
+    assert.equal(displayed.sub_comment_list[1].reply_to_homepage_url, href);
     assert.equal(special.content, render_api_content(spaced), 'The archived post retains the entire reply');
 });
 
@@ -760,7 +756,7 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
         active_images--;
         yield Buffer.from('synthetic-image');
     };
-    const queue = new JobQueue(root, create_runner(download, new RequestPacer(0), new RequestPacer(1), async () => context));
+    const queue = create_test_queue(root, create_runner(download, new RequestPacer(0), new RequestPacer(1), async () => context));
     await queue.initialize();
     try {
         const job = await queue.submit(String(baseline.id));
@@ -772,7 +768,7 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
         assert(peak_images > 1 && peak_images <= 5, `Image concurrency: ${peak_images}`);
         assert.equal(calls.length, 5);
         assert.equal(closed, 1);
-        const post = JSON.parse(await readFile(join(root, job.id, 'post.json'), 'utf8')) as Post;
+        const post = JSON.parse(await readFile(join(root, job.id, 'post.json'), 'utf8')) as ExportedPost;
         assert.equal(Object.keys(post.image_map || {}).length, 24, 'All original URLs remain recorded');
         assert.equal(new Set(Object.values(post.image_map || {})).size, 1);
         for (const floor of post.floor_list) {
@@ -825,7 +821,7 @@ test('verified unavailable original produces a complete job with a note in the a
         request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
     const root = await temp_directory(t, 'tieba-api-missing-original-');
-    const queue = new JobQueue(root, create_runner(async function* (_context, url) {
+    const queue = create_test_queue(root, create_runner(async function* (_context, url) {
         assert(!url.includes('shoubai_emoji_face_365'), 'Do not download a known missing original');
         yield Buffer.from('synthetic-avatar');
     }, new RequestPacer(0), new RequestPacer(0), async () => context));
@@ -858,7 +854,7 @@ test('recorded empty floor completes a backup and writes its exact location to t
         request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
     const root = await temp_directory(t, 'tieba-api-empty-content-');
-    const queue = new JobQueue(root, create_runner(async function* () { yield Buffer.from('avatar'); },
+    const queue = create_test_queue(root, create_runner(async function* () { yield Buffer.from('avatar'); },
         new RequestPacer(0), new RequestPacer(0), async () => context));
     await queue.initialize();
     try {
@@ -1255,7 +1251,7 @@ test('unavailable post failure survives reload and stays distinct from generic f
         return { status: () => 200, text: async () => '{"error_code":4,"error_msg":"贴子可能已被删除"}',
             dispose: async () => undefined } as HttpResponse;
     } } as HttpClient;
-    let queue = new JobQueue(root, async () => {
+    let queue = create_test_queue(root, async () => {
         await create_api_request(context, 'https://tieba.baidu.com/p/1234', new RequestPacer(0), signal)('/c/f/pb/page_pc', { kz: '1234' });
         throw new Error('Expected unavailable post');
     });
@@ -1270,7 +1266,7 @@ test('unavailable post failure survives reload and stays distinct from generic f
     let release_other!: () => void, release_retry!: () => void;
     const hold_other = new Promise<void>(resolve => { release_other = resolve; });
     const hold_retry = new Promise<void>(resolve => { release_retry = resolve; });
-    queue = new JobQueue(root, async (job, _directory, progress) => {
+    queue = create_test_queue(root, async (job, _directory, progress) => {
         if (job.post_id === 1234) {
             advance = progress;
             await hold_retry;
@@ -1341,7 +1337,7 @@ test('fold summary does not hide content errors and the exact floor is persisted
     folded.content = [{ type: 99 }];
     const { request, calls } = replay(records);
     const root = await temp_directory(t, 'tieba-fold-log-');
-    const queue = new JobQueue(root, async () => {
+    const queue = create_test_queue(root, async () => {
         await collect_api(baseline.id, request, progress, signal);
         throw new Error('A folded floor must not produce a successful backup');
     });
@@ -1380,7 +1376,7 @@ test('unlocated fold summary is logged once and the full worker completes nested
         } },
     } as unknown as HttpSession;
     const root = await temp_directory(t, 'tieba-fold-summary-');
-    const queue = new JobQueue(root, create_runner(async function* () { yield Buffer.from('image'); },
+    const queue = create_test_queue(root, create_runner(async function* () { yield Buffer.from('image'); },
         new RequestPacer(0), new RequestPacer(0), async () => context));
     await queue.initialize();
     try {

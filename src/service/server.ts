@@ -72,7 +72,7 @@ async function main(): Promise<void> {
         const traffic = create_traffic_gate(options, config.cos, (level, event, detail) => logger.write(level, event, detail));
         storage = new CosArchiveStore(options, undefined, traffic);
     }
-    const queue = new JobQueue(jobs_dir, create_runner(), storage, logger);
+    const queue = new JobQueue(jobs_dir, logger, create_runner(), storage);
     const lock_path = join(data_dir, 'server.lock');
     const lock = await acquire_server_lock(lock_path).catch(async error => {
         await logger.write('fatal', 'service_lock_failed', { path: lock_path, error });

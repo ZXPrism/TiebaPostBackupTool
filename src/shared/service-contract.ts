@@ -5,9 +5,8 @@ export interface BackupSummary {
     title: string;
     backup_date: string;
     filename: string;
-    floor_count?: number;
-    image_count?: number;
-    partial: boolean;
+    floor_count: number;
+    image_count: number;
 }
 
 export interface ActiveBackup {
@@ -26,7 +25,7 @@ export interface PostBackups {
     backups: BackupSummary[];
     active?: ActiveBackup & { id: string };
     last_attempt_failed: boolean;
-    failure_reason?: 'post_unavailable' | 'disk_space' | 'traffic_limit' | 'traffic_unavailable';
+    failure_reason?: 'post_unavailable' | 'disk_space' | 'traffic_limit';
 }
 
 /** A poll watching the same active job can reuse its previously received backup list. */

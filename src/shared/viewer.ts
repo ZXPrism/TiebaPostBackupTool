@@ -1,36 +1,21 @@
-import type { Comment, Post } from './types';
-import { decode_html, reply_prefix } from './html';
+import type { Comment, ExportedPost } from './types';
+import { reply_prefix } from './html';
 
 function author_identity(comment: Comment): string | undefined {
-    if (comment.is_guest) { return undefined; }
-    try {
-        const params = new URL(comment.homepage_url || '').searchParams;
-        const id = params.get('id')?.split('?')[0];
-        if (id) { return `id:${id}`; }
-        if (params.get('un')) { return `un:${params.get('un')}`; }
-    } catch { /* Older backups may only contain display names. */ }
-    return `name:${comment.author}`;
+    if (comment.is_guest || !comment.homepage_url) { return undefined; }
+    return URL.parse(comment.homepage_url)?.searchParams.get('id')?.split('?')[0] || undefined;
 }
 
 function viewer_reply(comment: Comment): Comment {
     if (!comment.reply_to_author) { return comment; }
-    const prefix = comment.content.match(reply_prefix);
-    if (!prefix) { return comment; }
-    const [, href, label] = prefix;
-    const author = decode_html(label);
-    const url = decode_html(href);
-    // Older collectors stored the escaped anchor fields. Remove the prefix only
-    // when the separate reply label represents the same target.
-    if (comment.reply_to_author !== author && comment.reply_to_author !== label) { return comment; }
-    if (comment.reply_to_homepage_url && comment.reply_to_homepage_url !== url && comment.reply_to_homepage_url !== href) { return comment; }
-    return { ...comment, content: comment.content.slice(prefix[0].length), reply_to_author: author,
-        reply_to_homepage_url: comment.reply_to_homepage_url && url };
+    return { ...comment, content: comment.content.replace(reply_prefix, '') };
 }
 
 /**
  * Create viewer HTML file.
  */
-export function create_viewer_html(post: Post, backup_date = new Date(post.backup_date ?? Date.now())): string {
+export function create_viewer_html(post: ExportedPost): string {
+    const backup_date = new Date(post.backup_date);
     const owner = post.floor_list.find(floor => floor.index === 1)?.comment;
     const owner_id = owner && author_identity(owner);
     const owner_floor_indexes = post.floor_list.filter(floor => floor.index === 1

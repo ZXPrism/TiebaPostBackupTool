@@ -10,7 +10,7 @@ export class TrafficLimitError extends Error {
     constructor() { super('服务器日流量已达限额'); }
 }
 export class TrafficUnavailableError extends Error {
-    constructor(readonly retry_after_ms = failure_ttl_ms) { super('暂时无法核实服务器流量，请稍后再试'); }
+    constructor(readonly retry_after_ms: number) { super('暂时无法核实服务器流量，请稍后再试'); }
 }
 export interface TrafficGate {
     check(): Promise<void>;
