@@ -486,6 +486,10 @@ test('other recorded legacy emoji packs retain their original resources', async 
     }
     const sticker = content.find((item: { type: number }) => item.type === 11);
     assert(html.includes(`src="${sticker.static}" width="240" height="240"`));
+    const relative = sticker.static.replace(/^https?:/, '') + '?a=1&b=2';
+    assert.equal(render_api_content([{ ...sticker, static: relative }]),
+        `<img class="BDE_Smiley" src="https:${relative.replace('&', '&amp;')}" width="240" height="240">`);
+    assert.throws(() => render_api_content([{ ...sticker, static: relative, dynamic: 'different.gif' }]), /动静态资源不同/);
     assert.equal((html.match(/<img /g) ?? []).length, content.length);
     for (const name of ['t_0000', 't_0041', 'ali_071', 'llb_061', 'bearchildren_61', 'B_0064']) {
         assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
@@ -1532,7 +1536,9 @@ test('obsolete Flash players are ignored without losing adjacent text or accepti
     const content = [{ type: 0, text: '水墨丹青 - 李玉刚\n' }, player, { type: 0, text: '下一段' }];
     assert.equal(render_api_content(content), '水墨丹青 - 李玉刚<br>下一段');
     assert.equal(render_api_content([player]), '');
-    for (const text of ['https://example.com/movie.mp4', 'javascript:alert(1)', 'https://example.com/movie.swf.html']) {
+    assert.equal(render_api_content([content[0], { ...player, text: player.text.slice('http:'.length) }, content[2]]),
+        '水墨丹青 - 李玉刚<br>下一段');
+    for (const text of ['https://example.com/movie.mp4', 'javascript:alert(1)', 'https://example.com/movie.swf.html', '//example.com/movie.mp4?file=.swf']) {
         assert.throws(() => render_api_content([{ type: 5, text }]), /type=5/);
     }
     const records = structuredClone(fixtures);

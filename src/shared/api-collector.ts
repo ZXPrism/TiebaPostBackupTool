@@ -201,17 +201,17 @@ export function render_api_content(value: unknown, note?: (message: string) => v
                 return escape(value);
             }
             case 11: {
-                const source = link(item.static, 'content.static');
-                const filename = new URL(text(item.static, 'content.static')).pathname.split('/').pop();
+                const source = http_url(item.static, 'content.static');
+                const filename = source.pathname.split('/').pop();
                 if (item.dynamic && item.dynamic !== filename) {
                     throw new Error('尚未支持的接口表情包: type=11（动静态资源不同）');
                 }
-                return `<img class="BDE_Smiley" src="${source}" width="${integer(item.width, 'content.width', 1)}" height="${integer(item.height, 'content.height', 1)}">`;
+                return `<img class="BDE_Smiley" src="${escape(source.href)}" width="${integer(item.width, 'content.width', 1)}" height="${integer(item.height, 'content.height', 1)}">`;
             }
             case 5: {
                 // Legacy Flash players are obsolete and intentionally excluded from backups.
-                const resource = new URL(text(item.text, 'content.text'));
-                if (['http:', 'https:'].includes(resource.protocol) && /\.swf$/i.test(resource.pathname)) { return ''; }
+                const resource = http_url(item.text, 'content.text（type=5）');
+                if (/\.swf$/i.test(resource.pathname)) { return ''; }
                 throw new Error('尚未支持的接口媒体内容: type=5（非 Flash 资源）');
             }
             case 4: return `<a href="https://tieba.baidu.com/home/main?id=${encodeURIComponent(text(item.portrait, 'content.portrait'))}" class="at">${escape(text(item.text, 'content.text'))}</a>`;
