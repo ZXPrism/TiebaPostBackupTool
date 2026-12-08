@@ -40,6 +40,8 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
     const json_data = JSON.stringify({ floor_list, owner_floor_indexes }).replace(/</g, '\\u003c');
     const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] || char);
     const post_url = `https://tieba.baidu.com/p/${post.id}`;
+    const forum_url = URL.parse(post.tieba_url);
+    const forum_href = forum_url && ['https:', 'http:'].includes(forum_url.protocol) ? forum_url.href : '#';
     const formatted_date = backup_date.toLocaleString('zh-CN', {
         timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -221,7 +223,7 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
         <time class="backup-date" datetime="${backup_date.toISOString()}">备份日期：${escape(formatted_date)}（UTC+8）</time>
         <div class="meta original-post">原贴：<a class="author-link" href="${escape(post_url)}" target="_blank" rel="noopener noreferrer">${escape(post_url)}</a></div>
         <div class="meta">
-            贴吧: <a class="author-link" href="${escape(post.tieba_url)}" target="_blank">${escape(post.tieba_name)}</a> |
+            贴吧: <a class="author-link" href="${escape(forum_href)}" target="_blank" rel="noopener noreferrer">${escape(post.tieba_name)}</a> |
             楼层: ${post.floor_list.length} |
             回复: ${post.comment_cnt}
         </div>
@@ -253,14 +255,14 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
             themeButton.title = themeNames[next] + ' · 切换到' + themeNames[following];
             themeButton.setAttribute('aria-label', '当前：' + themeNames[next] + '；切换到' + themeNames[following]);
         });
+        function escapeText(value) {
+            const span = document.createElement('span');
+            span.textContent = String(value ?? '');
+            return span.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+        }
+
         try {
             const post = ${json_data};
-
-            function escapeText(value) {
-                const span = document.createElement('span');
-                span.textContent = String(value ?? '');
-                return span.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-            }
 
             function safeUrl(value) {
                 try {
@@ -271,20 +273,33 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
 
             function safeLink(value) { return escapeText(safeUrl(value)); }
 
+            function safeImageName(name) {
+                return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..'
+                    && !/[^A-Za-z0-9._-]/.test(name);
+            }
+
             function safeContent(value) {
                 const template = document.createElement('template');
                 template.innerHTML = value;
                 template.content.querySelectorAll('script,iframe,object,embed,svg,math,style,link,meta,base,form,input,button,textarea').forEach(el => el.remove());
                 template.content.querySelectorAll('*').forEach(el => {
+                    const newTab = el.localName === 'a' && el.getAttribute('target')?.toLowerCase() === '_blank';
                     for (const attribute of Array.from(el.attributes)) {
                         if (!['href', 'src', 'alt', 'title', 'width', 'height'].includes(attribute.name)) {
                             el.removeAttribute(attribute.name);
                         }
                     }
-                    if (el.hasAttribute('href')) { el.setAttribute('href', safeUrl(el.getAttribute('href'))); }
+                    if (el.hasAttribute('href')) {
+                        const href = safeUrl(el.getAttribute('href'));
+                        el.setAttribute('href', href);
+                        if (newTab && href !== '#') {
+                            el.setAttribute('target', '_blank');
+                            el.setAttribute('rel', 'noopener noreferrer');
+                        }
+                    }
                     if (el.hasAttribute('src')) {
                         const src = el.getAttribute('src');
-                        if (!src.startsWith('./images/') || src.includes('..', 2)) { el.removeAttribute('src'); }
+                        if (!src.startsWith('./images/') || !safeImageName(src.slice('./images/'.length))) { el.removeAttribute('src'); }
                     }
                 });
                 template.content.querySelectorAll('img').forEach(img => {
@@ -302,12 +317,12 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
 
             // Author with avatar
             html += '<div class="author-line">';
-            if (floor.comment.avatar_url) {
+            if (safeImageName(floor.comment.avatar_url)) {
                 html += '<img class="avatar" loading="lazy" decoding="async" width="50" height="50" src="./images/' + escapeText(floor.comment.avatar_url) + '" alt="">';
             }
             // Author as link if homepage exists
             if (floor.comment.homepage_url) {
-                html += '<a class="author-link" href="' + safeLink(floor.comment.homepage_url) + '" target="_blank">' + escapeText(floor.comment.author) + '</a>';
+                html += '<a class="author-link" href="' + safeLink(floor.comment.homepage_url) + '" target="_blank" rel="noopener noreferrer">' + escapeText(floor.comment.author) + '</a>';
             } else {
                 html += '<span class="author">' + escapeText(floor.comment.author) + '</span>';
             }
@@ -333,7 +348,7 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
             let html = '<div class="sub-comment">';
 
             // Avatar
-            if (comment.avatar_url) {
+            if (safeImageName(comment.avatar_url)) {
                 html += '<img class="sub-avatar" loading="lazy" decoding="async" width="30" height="30" src="./images/' + escapeText(comment.avatar_url) + '" alt="">';
             }
 
@@ -344,7 +359,7 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
             // Author with fallback for missing names, as link if homepage exists
             const author_name = comment.author || '未知用户';
             if (comment.homepage_url) {
-                html += '<a class="author-link" href="' + safeLink(comment.homepage_url) + '" target="_blank">' + escapeText(author_name) + '</a>';
+                html += '<a class="author-link" href="' + safeLink(comment.homepage_url) + '" target="_blank" rel="noopener noreferrer">' + escapeText(author_name) + '</a>';
             } else {
                 html += '<span class="author">' + escapeText(author_name) + '</span>';
             }
@@ -356,7 +371,7 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
             if (comment.reply_to_author) {
                 html += '<div class="reply-to">回复 ';
                 if (comment.reply_to_homepage_url) {
-                    html += '<a href="' + safeLink(comment.reply_to_homepage_url) + '" target="_blank">' + escapeText(comment.reply_to_author) + '</a>';
+                    html += '<a href="' + safeLink(comment.reply_to_homepage_url) + '" target="_blank" rel="noopener noreferrer">' + escapeText(comment.reply_to_author) + '</a>';
                 } else {
                     html += escapeText(comment.reply_to_author);
                 }
@@ -454,7 +469,7 @@ export function create_viewer_html(post: Post, backup_date = new Date(post.backu
         });
         renderPage(0, false);
         } catch (error) {
-            document.getElementById('content').innerHTML = '<p style="color: red; padding: 20px;">Error rendering post: ' + escapeText(error.message) + '</p>';
+            document.getElementById('content').innerHTML = '<p style="color: red; padding: 20px;">Error rendering post: ' + escapeText(error?.message ?? error) + '</p>';
         }
     </script>
 </body>

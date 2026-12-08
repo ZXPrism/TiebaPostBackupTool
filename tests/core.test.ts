@@ -8,6 +8,9 @@ import assert from 'node:assert/strict';
 import { readFile, mkdir, writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import type { Post } from '../src/shared/types';
 import { compare_posts, live_regression_report, regression_report } from '../src/shared/regression';
 import { finalize_post } from '../src/shared/post';
@@ -92,6 +95,57 @@ test('saved backup date drives the viewer and is explicitly accounted for in reg
     }
     assert.equal(regression_report(baseline, { ...post, title: 'changed' }).differences.length, 1);
     assert.equal(baseline.backup_date, '2026-10-21T13:12:11.772Z');
+});
+
+test('offline viewer forum links accept HTTP and HTTPS and escape the destination', () => {
+    for (const [url, expected] of [
+        ['https://example.org/forum?a=1&b=2', 'https://example.org/forum?a=1&amp;b=2'],
+        ['http://example.org/forum', 'http://example.org/forum'],
+        ['mailto:forum@example.org', '#'], ['relative/forum', '#'],
+    ]) {
+        const html = create_viewer_html({ ...baseline, tieba_url: url, floor_list: [] });
+        assert(html.includes(`贴吧: <a class="author-link" href="${expected}" target="_blank" rel="noopener noreferrer">`));
+    }
+});
+
+test('offline viewer renders archive filenames, isolates new tabs and displays rendering errors', async t => {
+    const directory = await temp_directory(t, 'tieba-viewer-');
+    const dump = async (name: string, html: string) => {
+        const file = join(directory, name + '.html');
+        await writeFile(file, html);
+        const { stdout } = await promisify(execFile)(process.env.CHROME_BIN || 'chromium', [
+            '--headless', '--disable-gpu', '--disable-background-networking', '--user-data-dir=' + join(directory, 'profile'),
+            '--dump-dom', pathToFileURL(file).href,
+        ], { timeout: 15000 });
+        return stdout.split('<script>')[0];
+    };
+    const profile = 'https://example.org/profile';
+    const comment = { author: '作者', date: '', homepage_url: profile, avatar_url: 'album/avatar.png',
+        content: '<a href="https://example.org/" target="_blank" rel="opener">正文</a><a href="https://example.org/">提及</a>'
+            + '<img src="./images/frame-1_v2.png"><img src="./images/album/frame.png"><img src="./images/frame%20two.png"><img src="./images/..">' };
+    const reply = { ...comment, content: '', reply_to_author: '作者', reply_to_homepage_url: profile, avatar_url: 'face.jpg' };
+    const html = create_viewer_html({ ...baseline, floor_list: [
+        { index: 1, comment, sub_comment_list: [reply] },
+        { index: 2, comment: { ...comment, avatar_url: 'owner.png', content: '' }, sub_comment_list: [{ ...reply, avatar_url: '%20.jpg' }] },
+    ] });
+    let rendered: string;
+    try { rendered = await dump('viewer', html); }
+    catch (error) {
+        if (!process.env.CHROME_BIN && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+            t.skip('Set CHROME_BIN to run the offline viewer in Chromium'); return;
+        }
+        throw error;
+    }
+    assert.deepEqual(Array.from(rendered.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g), match => match[1]),
+        ['./images/frame-1_v2.png', './images/face.jpg', './images/owner.png']);
+    assert.match(rendered, /<a href="https:\/\/example\.org\/" target="_blank" rel="noopener noreferrer">正文<\/a>/);
+    assert.match(rendered, /<a href="https:\/\/example\.org\/">提及<\/a>/);
+    for (const [tag] of rendered.matchAll(/<a\b[^>]*target="_blank"[^>]*>/g)) { assert.match(tag, /rel="noopener noreferrer"/); }
+
+    // Force an initialization error under strict scoping by omitting the jump button.
+    const broken = html.replace('data-jump>', 'data-missing>').replace('<script>', "<script>'use strict';");
+    const fallback = await dump('missing-control', broken);
+    assert.match(fallback, /<div id="content"><p[^>]*>Error rendering post: [^<]+<\/p><\/div>/);
 });
 
 test('live region changes, losses and additions are reported while other differences still fail', () => {
