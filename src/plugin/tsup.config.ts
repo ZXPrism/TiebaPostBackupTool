@@ -14,7 +14,7 @@ export default defineConfig({
     js: `// ==UserScript==
 // @name         Tieba Post Backup Tool
 // @namespace    https://github.com/ZXPrism/TiebaPostBackupTool
-// @version      3.1.0-dev.1
+// @version      3.1.0-dev.2
 // @description  Automatically backup Tieba posts in one single click
 // @author       ZXPrism
 // @license      MIT
