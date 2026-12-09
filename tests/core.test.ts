@@ -15,6 +15,7 @@ import type { ExportedPost, Post } from '../src/shared/types';
 import { compare_posts, live_regression_report, regression_report } from '../src/shared/regression';
 import { finalize_post } from '../src/shared/post';
 import { parse_post_url, type Job } from '../src/service/model';
+import { parse_post_input } from '../src/shared/post-url';
 import { format_remaining_time } from '../src/shared/progress';
 import { running_progress, record_progress } from '../src/service/progress';
 import { allowed_url } from '../src/service/resource-url';
@@ -240,6 +241,26 @@ test('image normalization is opt-in and never hides missing images or changed UR
     renamed.image_map['https://tiebapic.baidu.com/changed.jpg'] = renamed.image_map[key];
     delete renamed.image_map[key];
     assert(compare_posts(baseline, renamed, true).length > 0);
+});
+
+test('search input accepts a single desktop or mobile post link inside share text', () => {
+    const url = 'https://tieba.baidu.com/p/999999999';
+    for (const input of [' 999999999 ', url, url + '/?pn=2#reply', 'http://tieba.baidu.com/p/999999999',
+        '【标题】' + url + ' 来自@百度贴吧', '【标题】' + url + '来自@百度贴吧',
+        '(' + url + ').', '[' + url + ']', '分享 HTTPS://C.TIEBA.BAIDU.COM/p/999999999']) {
+        assert.deepEqual(parse_post_input(input), { id: 999999999, url });
+    }
+    for (const input of [undefined, 123, '', '  ', '-1', '贴子 999999999', '123 456']) {
+        assert.throws(() => parse_post_input(input), /请输入贴吧贴子链接或贴子 ID/);
+    }
+    for (const input of ['0', '01', '9007199254740992', url + 'abc', 'https://example.org/p/999999999',
+        'https://c.tieba.baidu.com:8000/p/1', 'https://c.tieba.baidu.com:443/p/1', 'https://a:b@c.tieba.baidu.com/p/1']) {
+        assert.throws(() => parse_post_input(input));
+    }
+    for (const input of [url + ' ' + url, url + ',https://tieba.baidu.com/p/2', url + '\nhttps://example.org/',
+        'https://evil.example/?u=' + url, url + '?next=HTTP://example.org/', url + ' https://']) {
+        assert.throws(() => parse_post_input(input), /检测到多个链接，请只保留一个贴子链接/);
+    }
 });
 
 test('user URL validation and downloaded resource allowlist', () => {

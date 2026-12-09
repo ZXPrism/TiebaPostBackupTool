@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="auto">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,25 +9,189 @@
 </head>
 <body>
     <main>
-        <header><span class="eyebrow">Tieba Post Backup Tool</span><h1>百度贴吧贴子备份工具</h1></header>
-        <section class="panel" aria-labelledby="form-title">
-            <h2 id="form-title">查找贴子备份</h2>
+        <header class="site-header">
+            <div class="title-row">
+                <h1>百度贴吧贴子备份工具</h1>
+                <span id="app-version" class="app-version" hidden></span>
+            </div>
+            <div class="header-tools">
+                <div id="service-status" class="status-chip" title="服务队列状态" hidden>
+                    <span class="status-dot" aria-hidden="true"></span>
+                    <span id="status-text"></span>
+                </div>
+                <button id="manual-open" class="icon-btn" type="button" aria-label="打开使用说明" title="使用说明">?</button>
+                <button id="theme-toggle" class="icon-btn" type="button" aria-label="当前主题：自动；点击切换" title="主题：自动（跟随系统）">
+                    <svg class="t-light" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"/></svg>
+                    <svg class="t-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2c-1.82 0-3.53.5-5 1.35C7.99 5.08 10 8.3 10 12s-2.01 6.92-5 8.65C6.47 21.5 8.18 22 10 22c5.52 0 10-4.48 10-10S15.52 2 10 2z"/></svg>
+                    <svg class="t-auto" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.85 12.65h2.3L12 9l-1.15 3.65zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69zM14.3 16l-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9h-1.9z"/></svg>
+                </button>
+            </div>
+        </header>
+
+        <section class="lookup-block" aria-label="查找贴子备份">
             <form id="backup-form">
-                <label for="post-url">贴子链接或 ID</label>
-                <div class="input-row"><input id="post-url" name="url" placeholder="https://tieba.baidu.com/p/…" required autocomplete="off"><button id="submit" type="submit">查询备份 <span aria-hidden="true">→</span></button></div>
+                <div class="input-group">
+                    <div class="input-wrap">
+                        <input id="post-url" name="url" aria-label="贴子链接或 ID" placeholder="粘贴 https://tieba.baidu.com/p/… 或输入数字 ID" autocomplete="off">
+                        <button id="clear-input" class="clear-btn" type="button" aria-label="清空输入" hidden>×</button>
+                    </div>
+                    <button id="submit" class="btn" type="submit">查询</button>
+                </div>
             </form>
-            <p class="hint">提示：本工具尚不成熟，开发者每天晚上会查看线上失败记录并修复问题。如遇备份失败，可一天后再试。</p>
-            <p class="hint">本工具无法备份已被删除或被屏蔽的贴子。</p>
-            <p id="message" role="status" aria-live="polite"></p>
+            <p id="message" class="inline-notice" role="status" aria-live="polite"></p>
         </section>
+
         <section id="results" aria-labelledby="results-title" hidden>
-            <div class="section-heading"><h2 id="results-title"></h2><span id="connection"></span></div>
-            <section id="last-failure" class="panel" role="status" hidden><h3>备份失败</h3><p id="failure-message"></p></section>
-            <div class="backup-action"><button id="start-backup" type="button">开始备份</button></div>
-            <div id="active-backup" class="panel" role="status" hidden></div>
-            <h3 class="backups-heading">已有备份</h3>
-            <div id="backups"></div>
+            <div id="post-bar" class="post-bar">
+                <div class="post-ident">
+                    <h2 id="results-title"></h2>
+                    <a id="post-link" class="post-link" href="#" target="_blank" rel="noopener noreferrer">原贴</a>
+                </div>
+                <div class="post-actions">
+                    <span id="connection" class="conn-warn" aria-live="polite"></span>
+                    <button id="start-backup" class="btn btn-sm" type="button">开始备份</button>
+                </div>
+            </div>
+
+            <section id="last-failure" class="failure-box" role="status" hidden>
+                <h3>备份未完成</h3>
+                <p id="failure-message"></p>
+            </section>
+
+            <section id="active-backup" class="active-panel" aria-labelledby="active-title" hidden>
+                <h3 id="active-title" class="active-title" aria-live="polite"></h3>
+                <p id="queue-detail" class="queue-detail" hidden></p>
+                <ol id="pipeline" class="stepper" aria-label="备份阶段">
+                    <li class="step" data-phase="floors">楼层</li>
+                    <li class="step" data-phase="replies">楼中楼</li>
+                    <li class="step" data-phase="images">图片</li>
+                    <li class="step" data-phase="packaging">打包</li>
+                    <li class="step" data-phase="uploading">上传</li>
+                </ol>
+                <div id="pending-track" class="track">
+                    <progress aria-labelledby="active-title"></progress><span class="fill indeterminate" aria-hidden="true"></span>
+                </div>
+                <div id="meters">
+                    <div class="meter-group">
+                        <div class="meter-caption"><span id="overall-label">总进度</span><span id="overall-detail"></span></div>
+                        <div class="track"><progress id="overall-bar" aria-labelledby="overall-label"></progress><span id="overall-fill" class="fill" aria-hidden="true"></span></div>
+                    </div>
+                    <div class="meter-group">
+                        <div class="meter-caption"><span id="phase-label"></span><span id="phase-detail"></span></div>
+                        <div class="track"><progress id="phase-bar" aria-labelledby="phase-label"></progress><span id="phase-fill" class="fill" aria-hidden="true"></span></div>
+                    </div>
+                </div>
+                <div class="active-meta">
+                    <span>关闭页面不会中断备份。</span>
+                    <span id="active-eta" class="active-eta"></span>
+                </div>
+            </section>
+
+            <h3 class="catalog-heading">已有备份</h3>
+            <div id="backups" class="backup-list"></div>
         </section>
     </main>
+
+    <dialog id="manual-dialog" class="manual-dialog" aria-labelledby="manual-heading">
+        <div class="manual-head">
+            <h2 id="manual-heading">使用说明</h2>
+            <button id="manual-close" class="manual-close" type="button" aria-label="关闭使用说明">×</button>
+        </div>
+        <div id="manual-body" class="manual-body"></div>
+        <div class="manual-foot">
+            <button id="manual-prev" class="btn btn-secondary btn-sm" type="button">上一页</button>
+            <span id="manual-page" class="manual-pager" aria-live="polite">1 / 4</span>
+            <button id="manual-next" class="btn btn-secondary btn-sm" type="button">下一页</button>
+        </div>
+    </dialog>
+
+    <template class="manual-page">
+        <figure class="manual-figure" aria-hidden="true">
+            <svg viewBox="0 0 480 270" xmlns="http://www.w3.org/2000/svg">
+                <rect x="24" y="24" width="432" height="222" fill="var(--surface)" stroke="var(--rule)"/>
+                <rect x="48" y="76" width="308" height="38" fill="var(--surface)" stroke="var(--rule-strong)"/>
+                <text x="60" y="99" fill="var(--ink)" class="svg-mono" font-size="12">https://tieba.baidu.com/p/999999999</text>
+                <rect x="356" y="76" width="76" height="38" fill="var(--btn-bg)"/>
+                <text x="394" y="99" text-anchor="middle" fill="var(--btn-fg)" font-size="13">查询</text>
+                <rect x="48" y="138" width="384" height="56" fill="var(--inset)" stroke="var(--rule)" stroke-dasharray="4 3"/>
+                <text x="240" y="170" text-anchor="middle" fill="var(--ink-3)" font-size="12">查询结果与历史备份列表将显示在此处</text>
+            </svg>
+        </figure>
+        <h3 class="manual-step-title">1. 输入贴子链接或 ID</h3>
+        <p class="manual-desc">粘贴贴子链接（如 https://tieba.baidu.com/p/999999999）或输入数字 ID，点击“查询”查看已有备份。</p>
+    </template>
+
+    <template class="manual-page">
+        <figure class="manual-figure" aria-hidden="true">
+            <svg viewBox="0 0 480 270" xmlns="http://www.w3.org/2000/svg">
+                <rect x="24" y="24" width="432" height="222" fill="var(--surface)" stroke="var(--rule)"/>
+                <rect x="48" y="64" width="384" height="142" fill="var(--surface)" stroke="var(--rule)"/>
+                <rect x="48" y="64" width="4" height="142" fill="var(--accent)"/>
+                <text x="68" y="90" fill="var(--ink)" font-size="13" font-weight="600">正在保存图片</text>
+                <line x1="68" y1="114" x2="128" y2="114" stroke="var(--ink-2)" stroke-width="2"/>
+                <line x1="138" y1="114" x2="198" y2="114" stroke="var(--ink-2)" stroke-width="2"/>
+                <line x1="208" y1="114" x2="268" y2="114" stroke="var(--accent)" stroke-width="2"/>
+                <line x1="278" y1="114" x2="338" y2="114" stroke="var(--rule)" stroke-width="2"/>
+                <line x1="348" y1="114" x2="414" y2="114" stroke="var(--rule)" stroke-width="2"/>
+                <rect x="68" y="138" width="346" height="5" fill="var(--track)"/>
+                <rect x="68" y="138" width="214" height="5" fill="var(--accent)"/>
+                <rect x="68" y="162" width="346" height="5" fill="var(--track)"/>
+                <rect x="68" y="162" width="173" height="5" fill="var(--accent)"/>
+                <text x="68" y="190" fill="var(--ink-3)" font-size="11">关闭页面不会中断备份</text>
+                <text x="414" y="190" text-anchor="end" fill="var(--ink-2)" font-size="11">预计剩余 约 15 秒</text>
+            </svg>
+        </figure>
+        <h3 class="manual-step-title">2. 发起备份并查看实时进度</h3>
+        <p class="manual-desc">点击“开始备份”或“新建备份”即可加入队列。任务在服务端后台执行，关闭页面不会中断；刷新或保存当前网址即可随时回来查看进度。</p>
+    </template>
+
+    <template class="manual-page">
+        <figure class="manual-figure" aria-hidden="true">
+            <svg viewBox="0 0 480 270" xmlns="http://www.w3.org/2000/svg">
+                <rect x="24" y="24" width="432" height="222" fill="var(--surface)" stroke="var(--rule)"/>
+                <rect x="48" y="61" width="384" height="148" fill="var(--surface)" stroke="var(--rule)"/>
+                <text x="66" y="87" fill="var(--ink)" font-size="13" font-weight="600">【示例】历史备份标题</text>
+                <text x="66" y="105" fill="var(--ink-2)" font-size="11">2026-12-08 20:00:00 · 28 楼 · 20 图</text>
+                <rect x="316" y="73" width="98" height="28" fill="var(--surface)" stroke="var(--rule-strong)"/>
+                <text x="365" y="91" text-anchor="middle" fill="var(--ink)" font-size="12">下载备份结果</text>
+                <line x1="66" y1="121" x2="414" y2="121" stroke="var(--rule-soft)"/>
+                <text x="66" y="139" fill="var(--ink-2)" font-size="11">文字预览</text>
+                <rect x="66" y="149" width="348" height="46" fill="var(--inset)" stroke="var(--rule-soft)"/>
+                <text x="78" y="167" fill="var(--ink-2)" font-size="10">1L · 楼主示例 · 2026-10-14 00:44</text>
+                <text x="78" y="184" fill="var(--ink)" font-size="11">正文节选内容，无需加载图片即可快速核对……</text>
+            </svg>
+        </figure>
+        <h3 class="manual-step-title">3. 预览正文与下载备份结果</h3>
+        <p class="manual-desc">备份完成后，可以展开“文字预览”先核对前 5 楼内容，再点击右侧按钮下载完整的备份结果（包含全部楼层、楼中楼与图片）。</p>
+    </template>
+
+    <template class="manual-page">
+        <figure class="manual-figure" aria-hidden="true">
+            <svg viewBox="0 0 480 270" xmlns="http://www.w3.org/2000/svg">
+                <rect x="24" y="24" width="432" height="222" fill="var(--surface)" stroke="var(--rule)"/>
+                <rect x="48" y="68" width="160" height="134" fill="var(--inset)" stroke="var(--rule)"/>
+                <text x="64" y="92" fill="var(--ink-2)" class="svg-mono" font-size="11">backup/</text>
+                <rect x="64" y="102" width="128" height="24" fill="var(--surface)" stroke="var(--accent)"/>
+                <text x="74" y="118" fill="var(--accent)" class="svg-mono" font-size="11" font-weight="600">viewer.html</text>
+                <text x="74" y="144" fill="var(--ink-2)" class="svg-mono" font-size="11">post.json</text>
+                <text x="74" y="164" fill="var(--ink-2)" class="svg-mono" font-size="11">report.json</text>
+                <text x="74" y="184" fill="var(--ink-2)" class="svg-mono" font-size="11">images/</text>
+                <text x="234" y="140" text-anchor="middle" fill="var(--ink-3)" font-size="18">→</text>
+                <rect x="260" y="68" width="172" height="134" fill="var(--surface)" stroke="var(--rule-strong)"/>
+                <line x1="260" y1="90" x2="432" y2="90" stroke="var(--rule)"/>
+                <text x="272" y="83" fill="var(--ink-3)" class="svg-mono" font-size="10">file:///.../viewer.html</text>
+                <rect x="274" y="101" width="144" height="40" fill="var(--inset)" stroke="var(--rule-soft)"/>
+                <rect x="284" y="109" width="42" height="5" fill="var(--ink-3)" opacity="0.45"/>
+                <rect x="284" y="120" width="124" height="4" fill="var(--rule)"/>
+                <rect x="284" y="129" width="86" height="4" fill="var(--rule)"/>
+                <rect x="274" y="151" width="144" height="40" fill="var(--inset)" stroke="var(--rule-soft)"/>
+                <rect x="284" y="159" width="52" height="5" fill="var(--ink-3)" opacity="0.45"/>
+                <rect x="284" y="170" width="116" height="4" fill="var(--rule)"/>
+                <rect x="284" y="179" width="72" height="4" fill="var(--rule)"/>
+            </svg>
+        </figure>
+        <h3 class="manual-step-title">4. 解压并打开 viewer.html 离线阅读</h3>
+        <p class="manual-desc">使用系统自带解压或 7-Zip / WinRAR 等工具解压下载的 .tar 文件，双击打开目录中的 viewer.html，即可在浏览器中离线浏览原贴图文与楼中楼。</p>
+    </template>
 </body>
 </html>
