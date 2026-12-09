@@ -224,6 +224,7 @@ async function refresh(): Promise<void> {
 async function lookup(id: number): Promise<void> {
     // A lookup of the same post must not discard its pending submission response.
     if (starting && selected?.post_id === id) { return; }
+    document.body.classList.remove('before-query');
     const token = ++generation;
     window.clearTimeout(poll_timer);
     starting = false;

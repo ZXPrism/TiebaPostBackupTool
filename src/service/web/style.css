@@ -84,6 +84,20 @@ main {
     margin: 48px auto 56px;
 }
 
+.before-query {
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding-block: 16px;
+}
+.before-query main { margin: 0; }
+.before-query .site-header {
+    padding-bottom: 0;
+    border-bottom: 0;
+}
+.before-query .lookup-block { margin-bottom: 0; }
+
 /* --- Header --- */
 .site-header {
     display: flex;
