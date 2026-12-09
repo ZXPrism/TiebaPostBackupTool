@@ -1280,47 +1280,42 @@ test('unavailable post failure survives reload and stays distinct from generic f
     const address = server.address();
     assert(address && typeof address !== 'string');
     try {
-        for (const url of ['1234', 'https://tieba.baidu.com/p/1234?foo=bar']) {
-            const response: Response = await fetch(`http://127.0.0.1:${address.port}/api/posts?url=${encodeURIComponent(url)}`);
-            const data: PostBackups = await response.json();
-            assert.equal(data.last_attempt_failed, true);
-            assert.equal(data.failure_reason, 'post_unavailable');
-            assert.equal(data.active, undefined);
-            assert.deepEqual(data.backups, []);
-            assert(!JSON.stringify(data).includes('error_code'));
-        }
+        const origin = `http://127.0.0.1:${address.port}/api/v1`;
+        const post = async (id: number): Promise<PostBackups> => (await fetch(origin + '/posts/' + id)).json();
+        const previous = await post(1234);
+        assert.equal(previous.last_attempt_failed, true);
+        assert.equal(previous.failure_reason, 'post_unavailable');
+        assert.equal(previous.active_job, undefined);
+        assert.deepEqual(previous.backups, []);
+        assert(!JSON.stringify(previous).includes('error_code'));
         const other = await queue.submit('5678');
         await wait_until(() => other.status === 'running', 'another post to occupy the worker');
-        const origin = `http://127.0.0.1:${address.port}`;
-        const submission = await fetch(origin + '/api/jobs', { method: 'POST',
-            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: '1234' }) });
+        const submission = await fetch(origin + '/posts/1234/jobs', { method: 'POST' });
         assert.equal(submission.status, 202);
-        const queued: PostBackups = await submission.json();
-        assert.equal(queued.active?.status, 'queued');
-        const poll = await (await fetch(`${origin}/api/posts?url=1234&watch=${queued.active.id}`)).json();
-        for (const update of [queued, poll]) {
-            assert.deepEqual(update.active, queued.active);
-            assert.equal(update.last_attempt_failed, false, 'A queued retry must clear the stale failure banner');
-            assert.equal(update.failure_reason, undefined);
-        }
+        const queued = await submission.json();
+        assert.equal(queued.status, 'queued');
+        assert.deepEqual(await (await fetch(origin + '/jobs/' + queued.id)).json(), queued);
+        const waiting = await post(1234);
+        assert.deepEqual(waiting.active_job, queued);
+        assert.equal(waiting.last_attempt_failed, false);
+        assert.equal(waiting.failure_reason, undefined);
         release_other();
         await wait_for_job(other);
-        const data = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=5678`)).json();
+        const data = await post(5678);
         assert.equal(data.last_attempt_failed, true);
         assert.equal(data.failure_reason, undefined);
         assert(!JSON.stringify(data).includes('private'));
         await wait_until(() => Boolean(advance), 'the retry to start');
         assert(advance);
-        const checking = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=1234`)).json();
-        assert.equal(checking.active.status, 'running');
-        assert.equal(checking.last_attempt_failed, true, 'Retain the previous failure during validation');
-        assert.equal(checking.failure_reason, 'post_unavailable');
+        const checking = await post(1234);
+        assert.equal(checking.active_job?.status, 'running');
+        assert.equal(checking.last_attempt_failed, false, 'The running retry supersedes the previous failure');
+        assert.equal(checking.failure_reason, undefined);
         await advance({ stage: '采集贴子', collection: { pages: { current: 1, total: 2, complete: false } } });
-        const collecting = await (await fetch(`http://127.0.0.1:${address.port}/api/posts?url=1234&watch=${checking.active.id}`)).json();
+        const collecting = await (await fetch(origin + '/jobs/' + queued.id)).json();
         assert(!('backups' in collecting));
-        assert.equal(collecting.last_attempt_failed, false);
         assert.equal(collecting.failure_reason, undefined);
-        assert.equal(collecting.active.progress.current, 1);
+        assert.equal(collecting.progress.current, 1);
     } finally {
         release_other();
         release_retry();

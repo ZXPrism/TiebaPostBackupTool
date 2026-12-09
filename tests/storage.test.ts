@@ -173,18 +173,25 @@ test('queue persists COS references before cleanup; snapshots and redirects surv
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     assert(address && typeof address !== 'string');
-    const api = `http://127.0.0.1:${address.port}/tpbt/api`;
-    const endpoint = `${api}/jobs/${job.id}`;
+    const api = `http://127.0.0.1:${address.port}/tpbt/api/v1`;
+    const endpoint = `${api}/backups/${job.id}`;
     try {
-        const history = await (await fetch(`${api}/posts?url=${job.post_id}`)).json();
+        const history = await (await fetch(`${api}/posts/${job.post_id}`)).json();
         assert.deepEqual(history.backups, [{ id: job.id, title: post.title, backup_date: post.backup_date,
             filename, floor_count: 28, image_count: 20 }]);
         const snapshot = await (await fetch(endpoint + '/snapshot')).json();
         assert.equal(snapshot.floors.length, 5);
-        const response = await fetch(endpoint + '/download', { redirect: 'manual', headers: { 'Accept-Encoding': 'gzip' } });
+        const response = await fetch(endpoint + '/archive', { redirect: 'manual', headers: { 'Accept-Encoding': 'gzip' } });
         assert.equal(response.status, 302);
         assert.equal(response.headers.get('location'), 'https://example.invalid/gzip?method=GET');
-        const location = await (await fetch(endpoint + '/download-url', { headers: { 'Accept-Encoding': 'gzip' } })).json();
+        const head = await fetch(endpoint + '/archive', { method: 'HEAD', redirect: 'manual', headers: { 'Accept-Encoding': 'gzip' } });
+        assert.equal(head.status, 302);
+        assert.equal(head.headers.get('location'), 'https://example.invalid/gzip?method=HEAD');
+        for (const redirect of [response, head]) {
+            assert.equal(redirect.headers.get('vary'), 'Accept-Encoding');
+            assert.equal(redirect.headers.get('access-control-allow-origin'), '*');
+        }
+        const location = await (await fetch(endpoint + '/archive-url', { headers: { 'Accept-Encoding': 'gzip' } })).json();
         assert.equal(location.url, 'https://example.invalid/gzip?method=GET');
         fail = true;
         const failed = await restored.submit('3022463586');

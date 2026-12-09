@@ -52,7 +52,7 @@ test('service starts, holds a durable lock and releases it on SIGTERM', { timeou
         assert.match(initial_log, /"level":"info","event":"service_starting"/);
         assert.match(initial_log, /"level":"debug","event":"service_configuration"/);
         assert.match(initial_log, /"event":"service_listening"/);
-        const response = await fetch(`${origin}/api/posts?url=123`);
+        const response = await fetch(`${origin}/api/v1/posts/123`);
         assert.equal(response.status, 200);
         assert.deepEqual(await response.json(), { post_id: 123, url: 'https://tieba.baidu.com/p/123', backups: [], last_attempt_failed: false });
         assert.equal((await fetch(`${origin}/api/jobs`)).status, 404);
@@ -103,7 +103,7 @@ test('after SIGKILL exactly one concurrent restart acquires the data directory',
         assert(loser.stderr.includes(join(directory, 'server.lock')));
         assert.match(loser.stderr, /数据目录已被服务占用/);
         const origin = listening.find(Boolean);
-        assert.equal((await fetch(`${origin}/api/posts?url=123`)).status, 200);
+        assert.equal((await fetch(`${origin}/api/v1/posts/123`)).status, 200);
     } finally {
         for (const service of services) { service.child.kill('SIGTERM'); }
         await Promise.all(services.map(service => service.closed));
@@ -159,16 +159,15 @@ test('a failed final job write exits the service and the next process recovers t
     try {
         const origin = await service.listening;
         assert(origin, service.stderr);
-        const response = await fetch(origin + '/api/jobs', { method: 'POST',
-            headers: { 'Content-Type': 'application/json' }, body: '{"url":"123"}' });
+        const response = await fetch(origin + '/api/v1/posts/123/jobs', { method: 'POST' });
         assert.equal(response.status, 202);
-        const { active } = await response.json();
+        const { id } = await response.json();
         assert.deepEqual(await service.closed, [1, null]);
         assert.match(service.stderr, /ENOSPC during final save/);
         const restarted = launch_service(path);
         try {
             assert(await restarted.listening, restarted.stderr);
-            const record = JSON.parse(await readFile(join(directory, 'jobs', active.id, 'job.json'), 'utf8'));
+            const record = JSON.parse(await readFile(join(directory, 'jobs', id, 'job.json'), 'utf8'));
             assert.equal(record.status, 'failed');
             assert.match(record.error, /服务在任务完成前停止/);
         } finally { restarted.child.kill('SIGTERM'); await restarted.closed; }
@@ -278,7 +277,7 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
                 const redirect = await fetch(base + '?x=1', { redirect: 'manual' });
                 assert.equal(redirect.status, 308);
                 assert.equal(redirect.headers.get('location'), prefix + '/?x=1');
-                for (const path of ['/', '/api/posts?url=1234', prefix + '-other/', prefix + '/.codex/server.md']) {
+                for (const path of ['/', '/api/v1/posts/1234', prefix + '-other/', prefix + '/.codex/server.md']) {
                     assert.equal((await fetch(origin + path)).status, 404);
                 }
             }
@@ -299,28 +298,27 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
                 }
             }
             assert.equal((await fetch(base + '/missing.css', { method: 'HEAD' })).status, 404);
-            const url = base + '/api/posts?url=' + encodeURIComponent('https://tieba.baidu.com/p/3022463586?pn=1');
+            const url = base + '/api/v1/posts/' + post.id;
             assert.deepEqual((await (await fetch(url)).json()).backups, []);
-            const submitted = await fetch(base + '/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ url: String(post.id) }) });
+            const submitted = await fetch(url + '/jobs', { method: 'POST' });
             assert.equal(submitted.status, 202);
             const submission = await submitted.json();
-            assert.deepEqual(submission.backups, []);
             const job = queue.list()[0];
-            assert.equal(submission.active.id, job.id);
-            const watching = url + '&watch=' + job.id;
-            const update = await (await fetch(watching)).json();
-            assert.equal(update.active.id, job.id);
-            assert(!('backups' in update));
-            assert.deepEqual((await (await fetch(url + '&watch=previous-job')).json()).backups, []);
+            assert.equal(submission.id, job.id);
+            assert.equal(submitted.headers.get('location'), prefix + '/api/v1/jobs/' + job.id);
+            const watching = origin + submitted.headers.get('location');
+            assert.equal((await (await fetch(watching)).json()).id, job.id);
+            assert.equal((await (await fetch(url)).json()).active_job.id, job.id);
             release();
             await wait_for_job(job);
-            const result = await (await fetch(watching)).json();
+            assert.equal((await (await fetch(watching)).json()).status, 'complete');
+            const result = await (await fetch(url)).json();
             assert.equal(result.backups.length, 1);
-            const endpoint = base + '/api/jobs/' + result.backups[0].id;
+            const endpoint = base + '/api/v1/backups/' + result.backups[0].id;
             const snapshot = await (await fetch(endpoint + '/snapshot')).json();
             assert.equal(snapshot.floors.length, 5);
-            assert.deepEqual(await (await fetch(endpoint + '/post.json')).json(), post);
-            assert.equal(await (await fetch(endpoint + '/download')).text(), 'test archive');
+            assert.deepEqual(await (await fetch(endpoint + '/post')).json(), post);
+            assert.equal(await (await fetch(endpoint + '/archive')).text(), 'test archive');
             const directory = queue.directory(result.backups[0].id);
             await rm(join(directory, 'post.json'));
             assert.deepEqual(await (await fetch(endpoint + '/snapshot')).json(), snapshot);
@@ -350,19 +348,17 @@ test('full queue exposes its actionable message but other submission failures st
     const address = server.address();
     assert(address && typeof address !== 'string');
     const origin = `http://127.0.0.1:${address.port}`;
-    const submit = (id: number) => fetch(origin + '/api/jobs', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ url: String(id) }),
-    });
+    const submit = (id: number) => fetch(origin + '/api/v1/posts/' + id + '/jobs', { method: 'POST' });
     try {
         for (let id = 1; id <= config.max_pending; id++) { assert.equal((await submit(id)).status, 202); }
         const full = await submit(config.max_pending + 1);
         assert.equal(full.status, 503);
-        assert.deepEqual(await full.json(), { error: '任务队列已满，请稍后再试' });
+        assert.equal((await full.json()).code, 'queue_full');
         assert.equal((await submit(1)).status, 202, 'An existing task can still be reused');
         await queue.close();
         const stopped = await submit(config.max_pending + 1);
         assert.equal(stopped.status, 503);
-        assert.deepEqual(await stopped.json(), { error: '暂时无法开始备份，请稍后再试' });
+        assert.equal((await stopped.json()).code, 'service_unavailable');
     } finally {
         await queue.close();
         server.closeAllConnections();

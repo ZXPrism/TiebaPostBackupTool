@@ -174,9 +174,9 @@ test('quota blocks dispatch and every download route while current work and prev
         await running;
         const second = await queue.submit('124');
         now += 1000; usage = 100;
-        const rejected = await fetch(origin + '/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"url":"125"}' });
+        const rejected = await fetch(origin + '/api/v1/posts/125/jobs', { method: 'POST' });
         assert.equal(rejected.status, 503);
-        assert.deepEqual(await rejected.json(), { error: '服务器日流量已达限额' });
+        assert.equal((await rejected.json()).code, 'traffic_limit');
         assert.equal((await queue.submit('123')).id, first.id);
         release();
         await wait_for_job(second);
@@ -184,18 +184,18 @@ test('quota blocks dispatch and every download route while current work and prev
         assert.equal(first.status, 'complete');
         assert.equal(second.failure_reason, 'traffic_limit');
         assert.equal(calls, 1);
-        for (const path of ['download', 'download-url', 'post.json']) {
+        for (const path of ['archive', 'archive-url', 'post']) {
             for (const method of ['GET', 'HEAD']) {
-                const response: Response = await fetch(`${origin}/api/jobs/${first.id}/${path}`, { method, redirect: 'manual' });
+                const response: Response = await fetch(`${origin}/api/v1/backups/${first.id}/${path}`, { method, redirect: 'manual' });
                 assert.equal(response.status, 503);
                 assert.equal(response.headers.get('location'), null);
-                if (method === 'GET') { assert.deepEqual(await response.json(), { error: '服务器日流量已达限额' }); }
+                if (method === 'GET') { assert.equal((await response.json()).code, 'traffic_limit'); }
             }
         }
-        assert.equal((await fetch(`${origin}/api/jobs/${first.id}/snapshot`)).status, 200);
-        assert.equal((await fetch(origin + '/api/posts?url=123')).status, 200);
+        assert.equal((await fetch(`${origin}/api/v1/backups/${first.id}/snapshot`)).status, 200);
+        assert.equal((await fetch(origin + '/api/v1/posts/123')).status, 200);
         now = day + 86400000; usage = 0;
-        assert.equal((await fetch(`${origin}/api/jobs/${first.id}/download`, { redirect: 'manual' })).status, 302);
+        assert.equal((await fetch(`${origin}/api/v1/backups/${first.id}/archive`, { redirect: 'manual' })).status, 302);
         const next = await queue.submit('126');
         await wait_for_job(next);
         assert.equal(next.status, 'complete');

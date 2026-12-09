@@ -1,4 +1,5 @@
-import type { ActiveBackup, BackupSummary, PostBackups, PostUpdate, Snapshot } from '../../shared/service-contract';
+import type { ActiveJob, BackupSummary, PostBackups, Job, Snapshot, ArchiveUrl, ProblemDetails } from '../../shared/service-contract';
+import { parse_post_url } from '../../shared/post-url';
 import { format_remaining_time, type ProgressCount } from '../../shared/progress';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -17,7 +18,6 @@ let poll_timer: number | undefined;
 let starting = false;
 let last_backups = '';
 let submitted_here = false;
-let show_failure = false;
 
 function notify(text: string, error = false): void {
     message.textContent = text;
@@ -29,8 +29,8 @@ async function api(path: string, options: RequestInit = {}): Promise<Response> {
     try { response = await fetch(path, { ...options, signal: AbortSignal.timeout(15000) }); }
     catch { throw new Error('暂时无法连接服务，请稍后查询'); }
     if (!response.ok) {
-        const data = await response.json().catch(() => ({})) as { error?: string };
-        throw new Error(data.error || '暂时无法完成请求，请稍后再试');
+        const data = await response.json().catch(() => ({})) as Partial<ProblemDetails>;
+        throw new Error(data.detail || data.title || '暂时无法完成请求，请稍后再试');
     }
     return response;
 }
@@ -50,7 +50,6 @@ function reset_selection(): void {
     starting = false;
     last_backups = '';
     submitted_here = false;
-    show_failure = false;
     element('results').hidden = true;
     render_active();
     notify('');
@@ -66,7 +65,7 @@ function display(result: PostBackups): void {
 
 function schedule_poll(): void {
     window.clearTimeout(poll_timer);
-    if (selected?.active && !document.hidden && !starting) {
+    if (selected?.active_job && !document.hidden && !starting) {
         poll_timer = window.setTimeout(() => { void refresh(); }, 2000);
     }
 }
@@ -77,25 +76,29 @@ async function refresh(): Promise<void> {
     window.clearTimeout(poll_timer);
     const token = generation;
     try {
-        const result = await query(selected.url, selected);
+        const post = selected;
+        if (post.active_job) {
+            const response = await api(`api/v1/jobs/${post.active_job.id}`);
+            const job = await response.json() as Job;
+            if (token !== generation) { return; }
+            if (job.status === 'queued' || job.status === 'running') {
+                display({ ...post, active_job: job }); return;
+            }
+        }
+        const result = await query(post.post_id);
         if (token === generation) { display(result); }
     } catch {
         if (token === generation) {
-            element('connection').textContent = selected?.active ? '暂时无法更新，正在尝试恢复连接' : '暂时无法更新，请稍后重新查询';
+            element('connection').textContent = selected?.active_job ? '暂时无法更新，正在尝试恢复连接' : '暂时无法更新，请稍后重新查询';
         }
     } finally {
         if (token === generation) { refreshing = false; schedule_poll(); }
     }
 }
 
-async function query(value: string, previous?: PostBackups): Promise<PostBackups> {
-    const params = new URLSearchParams({ url: value });
-    if (previous?.active?.id) { params.set('watch', previous.active.id); }
-    const response = await api(`api/posts?${params}`);
-    const update = await response.json() as PostUpdate;
-    const backups = update.backups ?? previous?.backups;
-    if (!backups) { throw new Error('未能读取备份列表，请重新查询'); }
-    return { ...update, backups };
+async function query(id: number): Promise<PostBackups> {
+    const response = await api(`api/v1/posts/${id}`);
+    return response.json() as Promise<PostBackups>;
 }
 
 window.addEventListener('focus', () => { void refresh(); });
@@ -108,8 +111,11 @@ form.addEventListener('submit', event => {
     event.preventDefault();
     reset_selection();
     const token = generation;
+    let post_id: number;
+    try { post_id = parse_post_url(input.value).id; }
+    catch (error) { notify((error as Error).message, true); return; }
     notify('正在查询…');
-    void query(input.value).then(result => {
+    void query(post_id).then(result => {
         if (token !== generation) { return; }
         display(result);
         notify('');
@@ -118,20 +124,25 @@ form.addEventListener('submit', event => {
 });
 
 start.addEventListener('click', () => {
-    if (!selected || selected.active || starting) { return; }
+    if (!selected || selected.active_job || starting) { return; }
     const post = selected;
     // A focus refresh started before submission may still return the old idle state.
     const token = ++generation;
     refreshing = false;
     starting = true;
     start.disabled = true;
-    void api('api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: post.url }) })
+    void api(`api/v1/posts/${post.post_id}/jobs`, { method: 'POST' })
         .then(async response => {
-            const result = await response.json() as PostBackups;
+            const job = await response.json() as Job;
             if (token !== generation) { return; }
             submitted_here = true;
             notify('已提交。关闭页面后，可重新输入原链接查询。');
-            display(result);
+            if (job.status === 'queued' || job.status === 'running') {
+                display({ ...post, active_job: job, last_attempt_failed: false, failure_reason: undefined });
+            } else {
+                const result = await query(post.post_id);
+                if (token === generation) { display(result); }
+            }
         }).catch(error => { if (token === generation) { notify(error.message, true); } })
         .finally(() => {
             if (token === generation) { starting = false; start.disabled = false; schedule_poll(); }
@@ -139,8 +150,8 @@ start.addEventListener('click', () => {
 });
 
 async function download(backup: BackupSummary): Promise<void> {
-    const response = await api(`api/jobs/${backup.id}/download-url`);
-    const { url } = await response.json() as { url: string };
+    const response = await api(`api/v1/backups/${backup.id}/archive-url`);
+    const { url } = await response.json() as ArchiveUrl;
     const link = document.createElement('a');
     link.href = url;
     link.download = backup.filename;
@@ -155,7 +166,7 @@ let progress_view: {
     bars: { label: HTMLSpanElement; detail: HTMLSpanElement; bar: HTMLProgressElement; fill: HTMLSpanElement }[];
 } | undefined;
 
-function render_active(active?: ActiveBackup): void {
+function render_active(active?: ActiveJob): void {
     const container = element('active-backup');
     container.hidden = !active;
     if (!active) {
@@ -247,7 +258,7 @@ function preview(backup: BackupSummary): HTMLDetailsElement {
         if (!details.open || loaded || loading) { return; }
         loading = true;
         content.textContent = '正在读取…';
-        void api(`api/jobs/${backup.id}/snapshot`).then(async response => {
+        void api(`api/v1/backups/${backup.id}/snapshot`).then(async response => {
             const snapshot = await response.json() as Snapshot;
             content.replaceChildren(node('p', '正文节选 · 前 5 楼，不加载图片', 'hint'));
             for (const floor of snapshot.floors) {
@@ -266,10 +277,9 @@ function preview(backup: BackupSummary): HTMLDetailsElement {
 function render(result: PostBackups, refresh_backups: boolean): void {
     element('results').hidden = false;
     element('results-title').textContent = `贴子 ${result.post_id}`;
-    start.hidden = Boolean(result.active);
+    start.hidden = Boolean(result.active_job);
     start.disabled = starting;
-    if (!result.active) { show_failure = submitted_here && result.last_attempt_failed; }
-    else if (!result.last_attempt_failed) { show_failure = false; }
+    const show_failure = submitted_here && result.last_attempt_failed;
     element('last-failure').hidden = !show_failure;
     element('failure-message').textContent = result.failure_reason === 'post_unavailable'
         ? '贴子无法访问，可能已被删除。请检查贴子链接或 ID。'
@@ -277,7 +287,7 @@ function render(result: PostBackups, refresh_backups: boolean): void {
             : result.failure_reason === 'traffic_limit' ? '服务器日流量已达限额'
                 : '未能完成备份，未生成新的备份结果。';
     if (show_failure) { notify(''); }
-    render_active(show_failure ? undefined : result.active);
+    render_active(result.active_job);
     if (!refresh_backups) { return; }
     const encoded = JSON.stringify(result.backups);
     if (encoded === last_backups) { return; }

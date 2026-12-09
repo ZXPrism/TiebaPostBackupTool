@@ -1,6 +1,6 @@
 {
   "name": "tiebapostbackuptool",
-  "version": "3.0.29",
+  "version": "3.1.0-dev.0",
   "description": "Automatically backup tieba posts in a single click",
   "main": "src/plugin/main.ts",
   "type": "module",
@@ -15,8 +15,9 @@
     "build:all": "npm run build:plugin && npm run build:service",
     "start": "npm run build:service && node --import tsx src/service/server.ts",
     "regression": "node --import tsx scripts/compare.ts",
-    "test": "npm run build:all && node --import tsx --test tests/core.test.ts tests/compression.test.ts tests/api.test.ts tests/server.test.ts tests/storage.test.ts tests/config.test.ts tests/traffic.test.ts",
-    "regression:live": "npm run build:service && node --import tsx scripts/regression-live.ts"
+    "test": "npm run build:all && node --import tsx --test tests/core.test.ts tests/compression.test.ts tests/api.test.ts tests/server.test.ts tests/storage.test.ts tests/config.test.ts tests/traffic.test.ts tests/openapi.test.ts",
+    "regression:live": "npm run build:service && node --import tsx scripts/regression-live.ts",
+    "openapi:generate": "node --import tsx scripts/generate-openapi.ts"
   },
   "keywords": [],
   "author": "",
@@ -24,6 +25,8 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.5",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "globals": "^17.4.0",
     "tsup": "^8.3.5",
     "tsx": "^4.23.15",

@@ -1,53 +1,55 @@
-import { TrafficLimitError, TrafficUnavailableError } from './traffic';
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { JobQueue } from './queue';
-import { DiskSpaceError, QueueFullError } from './queue';
 import { config, project_dir } from './config';
 import { compressed_file, negotiate_encoding } from './compression';
-import { parse_post_url } from './model';
-import { active_backup } from './progress';
-import type { PostUpdate } from '../shared/service-contract';
+import { canonical_uuid, type HealthStatus } from '../shared/service-contract';
 import { read_snapshot } from './snapshot';
 import { archive_disposition } from './filename';
+import { backup_summary, job_resource, list_jobs, post_id, post_resource } from './job-resources';
+import { HttpProblem, public_problem } from './problem';
+import { create_openapi_spec } from './openapi';
+import { render_openapi_docs } from './openapi-docs';
 
-function post_backups(queue: JobQueue, post: { id: number; url: string }, watch?: string | null): PostUpdate {
-    const jobs = queue.for_post(post.id);
-    const active = jobs.find(job => job.status === 'queued' || job.status === 'running');
-    const status = active ? { id: active.id, ...active_backup(active) } : undefined;
-    const checking = status?.status === 'running' && status.phase === 'floors' && !status.progress?.current;
-    const previous = !active ? jobs[0] : checking ? jobs.find(job => job !== active) : undefined;
-    const update = { post_id: post.id, url: post.url, active: status,
-        last_attempt_failed: previous?.status === 'failed',
-        failure_reason: previous?.status === 'failed' ? previous.failure_reason : undefined };
-    if (active && active.id === watch) { return update; }
-    const backups = jobs.filter(job => job.status === 'complete').map(job => ({
-        id: job.id, title: job.title, backup_date: job.backup_date,
-        filename: job.filename, floor_count: job.floor_count, image_count: job.image_count,
-    })).sort((a, b) => b.backup_date.localeCompare(a.backup_date));
-    return { ...update, backups };
+const json_type = 'application/json; charset=utf-8';
+const html_type = 'text/html; charset=utf-8';
+const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Expose-Headers': 'Location, Content-Disposition, Content-Length, Content-Encoding, Retry-After',
+};
+
+function send(response: ServerResponse, status: number, type: string, content: string): void {
+    response.writeHead(status, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(content) });
+    response.end(response.req.method === 'HEAD' ? undefined : content);
 }
 
 function json(response: ServerResponse, status: number, data: unknown): void {
-    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    response.end(JSON.stringify(data));
+    send(response, status, json_type, JSON.stringify(data));
 }
 
-async function body(request: IncomingMessage): Promise<unknown> {
-    const parts: Buffer[] = [];
+async function require_empty_body(request: IncomingMessage): Promise<void> {
+    const too_large = new HttpProblem('payload_too_large', '请求内容超过 8192 字节');
+    if (Number(request.headers['content-length']) > 8192) { request.resume(); throw too_large; }
     let size = 0;
-    for await (const part of request) {
+    for await (const part of request.iterator({ destroyOnReturn: false })) {
         size += part.length;
-        if (size > 8192) { throw new Error('请求内容过大'); }
-        parts.push(part);
+        if (size > 8192) { request.resume(); throw too_large; }
     }
-    return JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown;
+    if (size) { throw new HttpProblem('unexpected_body', '提交任务时请发送空请求体'); }
 }
 
 export function create_app(queue: JobQueue, base_path = config.base_path) {
+    const spec = create_openapi_spec(base_path);
+    const spec_json = JSON.stringify(spec);
+    const docs = render_openapi_docs(spec);
+    const routes = Object.entries(spec.paths).map(([path, item]) => ({
+        path, segments: path.slice(1).split('/'), allow: item.post ? 'POST' : 'GET, HEAD',
+    }));
     return createServer((request, response) => {
         const started = Date.now();
         const request_info = { method: request.method, path: request.url?.split('?')[0] };
@@ -61,12 +63,14 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
         });
         response.setHeader('X-Content-Type-Options', 'nosniff');
         response.setHeader('Referrer-Policy', 'no-referrer');
-        void handle(request, response).catch(async error => {
-            await queue.log('error', 'http_error', { method: request.method, path: request.url?.split('?')[0], error });
-            if (!response.headersSent) {
-                const known = error instanceof TrafficLimitError || error instanceof TrafficUnavailableError;
-                json(response, known ? 503 : 500, { error: known ? error.message : '暂时无法完成请求，请稍后再试' });
-            } else { response.destroy(); }
+        void handle(request, response).catch(error => {
+            const problem = public_problem(error);
+            if (problem.code === 'internal_error') { void queue.log('error', 'http_error', { ...request_info, error }); }
+            if (response.headersSent) { response.destroy(); return; }
+            response.setHeader('Cache-Control', 'no-store');
+            for (const [key, value] of Object.entries(problem.headers)) { response.setHeader(key, value); }
+            const data = problem.body();
+            send(response, data.status, 'application/problem+json; charset=utf-8', JSON.stringify(data));
         });
     });
 
@@ -76,86 +80,54 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
             response.writeHead(308, { Location: base_path + '/' + url.search });
             response.end(); return;
         }
-        if (base_path && !url.pathname.startsWith(base_path + '/')) {
-            json(response, 404, { error: '页面不存在' }); return;
-        }
+        if (!url.pathname.startsWith(base_path + '/')) { throw new HttpProblem('not_found', '页面不存在'); }
         const path = url.pathname.slice(base_path.length);
-        if (path.startsWith('/api/')) {
-            // Require a same-origin JSON request for mutations, including loopback operation.
-            if (request.method === 'POST') {
-                const origin = request.headers.origin;
-                if ((origin && new URL(origin).host !== request.headers.host)
-                    || !request.headers['content-type']?.startsWith('application/json')) {
-                    json(response, 403, { error: '仅接受本站发起的 JSON 请求' }); return;
+        if (path.startsWith('/api/v1/')) {
+            response.setHeader('Cache-Control', 'no-store');
+            for (const [key, value] of Object.entries(cors)) { response.setHeader(key, value); }
+            if (request.method === 'OPTIONS') { response.writeHead(204); response.end(); return; }
+            const parts = path.slice('/api/v1/'.length).split('/');
+            const route = routes.find(({ segments }) => segments.length === parts.length
+                && segments.every((seg, i) => seg.startsWith('{') ? parts[i].length > 0 : seg === parts[i]));
+            if (!route) { throw new HttpProblem('not_found', '接口不存在'); }
+            if (!route.allow.split(', ').includes(request.method ?? '')) {
+                throw new HttpProblem('method_not_allowed', '此接口不支持该请求方法', { Allow: route.allow });
+            }
+            if (parts[0] === 'backups') {
+                return serve_backup(request, response, parts[1], parts[2]);
+            }
+            switch (route.path) {
+                case '/docs':
+                    response.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+                    response.setHeader('Cache-Control', 'no-cache');
+                    send(response, 200, html_type, docs); return;
+                case '/openapi.json':
+                    response.setHeader('Cache-Control', 'no-cache');
+                    send(response, 200, json_type, spec_json); return;
+                case '/health': {
+                    const { stopped, ...occupancy } = queue.health();
+                    if (stopped) { throw new HttpProblem('service_unavailable', '服务正在停止'); }
+                    json(response, 200, { status: 'ok', version: spec.info.version, queue: occupancy } satisfies HealthStatus); return;
+                }
+                case '/posts/{post_id}':
+                    json(response, 200, post_resource(queue, post_id(parts[1]))); return;
+                case '/posts/{post_id}/jobs': {
+                    const id = post_id(parts[1]);
+                    await require_empty_body(request);
+                    const job = await queue.submit(String(id));
+                    response.setHeader('Location', spec.servers[0].url + '/jobs/' + job.id);
+                    json(response, 202, job_resource(job)); return;
+                }
+                case '/jobs':
+                    json(response, 200, list_jobs(queue, url.searchParams)); return;
+                case '/jobs/{job_id}': {
+                    if (!canonical_uuid.test(parts[1])) { throw new HttpProblem('invalid_job_id', '任务 ID 无效'); }
+                    const job = queue.get(parts[1]);
+                    if (!job) { throw new HttpProblem('not_found', '任务不存在'); }
+                    json(response, 200, job_resource(job)); return;
                 }
             }
-            if (path === '/api/posts' && request.method === 'GET') {
-                let post;
-                try { post = parse_post_url(url.searchParams.get('url')); }
-                catch (error) { json(response, 400, { error: (error as Error).message }); return; }
-                json(response, 200, post_backups(queue, post, url.searchParams.get('watch'))); return;
-            }
-            if (path === '/api/jobs' && request.method === 'POST') {
-                let data;
-                try { data = await body(request) as { url?: unknown } | null; }
-                catch { json(response, 400, { error: '请求内容无效' }); return; }
-                let post;
-                try { post = parse_post_url(data?.url); }
-                catch (error) { json(response, 400, { error: (error as Error).message }); return; }
-                try {
-                    await queue.submit(post.url);
-                    json(response, 202, post_backups(queue, post));
-                } catch (error) {
-                    await queue.log('error', 'submit_failed', { post_id: post.id, error });
-                    json(response, 503, { error: error instanceof QueueFullError || error instanceof DiskSpaceError || error instanceof TrafficLimitError || error instanceof TrafficUnavailableError ? error.message : '暂时无法开始备份，请稍后再试' });
-                }
-                return;
-            }
-            const match = path.match(/^\/api\/jobs\/([a-f0-9-]{36})\/(download|download-url|post\.json|snapshot)$/);
-            if (match && (request.method === 'GET' || request.method === 'HEAD')) {
-                const job = queue.get(match[1]);
-                if (!job) { json(response, 404, { error: '任务不存在' }); return; }
-                if (job.status !== 'complete') {
-                    json(response, 409, { error: '任务尚未生成可下载的备份' }); return;
-                }
-                if (match[2] === 'snapshot') {
-                    json(response, 200, await read_snapshot(queue.directory(job.id))); return;
-                }
-                await queue.storage?.traffic?.check();
-                if (match[2] === 'download-url') {
-                    const encoding = negotiate_encoding(request.headers['accept-encoding']);
-                    if (!encoding) { json(response, 406, { error: '不支持请求指定的传输编码' }); return; }
-                    if (job.archive && !queue.storage) { json(response, 503, { error: '云存储未配置，暂时无法下载' }); return; }
-                    const target = job.archive && queue.storage
-                        ? await queue.storage.url(job.archive, encoding, 'GET', job.filename)
-                        : `${base_path}/api/jobs/${job.id}/download`;
-                    json(response, 200, { url: target }); return;
-                }
-                const is_json = match[2] === 'post.json';
-                const file = join(queue.directory(job.id), is_json ? 'post.json' : 'backup.tar');
-                const encoding = negotiate_encoding(request.headers['accept-encoding']);
-                response.setHeader('Vary', 'Accept-Encoding');
-                if (!encoding) { json(response, 406, { error: '不支持请求指定的传输编码，可使用 gzip 或 identity' }); return; }
-                if (!is_json && job.archive) {
-                    if (!queue.storage) { json(response, 503, { error: '云存储未配置，暂时无法下载' }); return; }
-                    const target = await queue.storage.url(job.archive, encoding, request.method as 'GET' | 'HEAD', job.filename);
-                    response.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
-                    response.end(); return;
-                }
-                const sent_file = encoding === 'identity' ? file : await compressed_file(file, encoding);
-                const info = await stat(sent_file);
-                if (encoding !== 'identity') { response.setHeader('Content-Encoding', encoding); }
-                response.writeHead(200, {
-                    'Content-Type': is_json ? 'application/json' : 'application/x-tar',
-                    'Content-Length': info.size,
-                    'Content-Disposition': is_json ? "attachment; filename=\"post.json\"; filename*=UTF-8''post.json" : archive_disposition(job.filename),
-                    'Cache-Control': 'no-store',
-                });
-                if (request.method === 'HEAD') { response.end(); return; }
-                await pipeline(createReadStream(sent_file), response);
-                return;
-            }
-            json(response, 404, { error: '接口不存在' }); return;
+            throw new HttpProblem('not_found', '接口不存在');
         }
         const assets: Record<string, [string, string]> = {
             '/': ['src/service/web/index.html', 'text/html; charset=utf-8'],
@@ -163,12 +135,48 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
             '/style.css': ['src/service/web/style.css', 'text/css; charset=utf-8'],
         };
         const asset = assets[path];
-        if (!asset || (request.method !== 'GET' && request.method !== 'HEAD')) { json(response, 404, { error: '页面不存在' }); return; }
+        if (!asset || (request.method !== 'GET' && request.method !== 'HEAD')) { throw new HttpProblem('not_found', '页面不存在'); }
         const file = join(project_dir, asset[0]);
         const content = request.method === 'GET' ? await readFile(file) : undefined;
         response.setHeader('Content-Length', content?.byteLength ?? (await stat(file)).size);
         response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
         response.setHeader('Content-Type', asset[1]);
         response.end(content);
+    }
+
+    async function serve_backup(request: IncomingMessage, response: ServerResponse, id: string, resource?: string): Promise<void> {
+        if (!canonical_uuid.test(id)) { throw new HttpProblem('invalid_backup_id', '备份 ID 无效'); }
+        const job = queue.get(id);
+        if (job?.status !== 'complete') { throw new HttpProblem('not_found', '备份不存在'); }
+        if (!resource) {
+            json(response, 200, { ...backup_summary(job), post_id: job.post_id, url: job.url }); return;
+        }
+        if (resource === 'snapshot') {
+            json(response, 200, await read_snapshot(queue.directory(id))); return;
+        }
+        await queue.storage?.traffic?.check();
+        response.setHeader('Vary', 'Accept-Encoding');
+        const encoding = negotiate_encoding(request.headers['accept-encoding']);
+        if (!encoding) { throw new HttpProblem('not_acceptable', '不支持请求指定的传输编码，可使用 gzip 或 identity'); }
+        const is_post = resource === 'post';
+        if (!is_post && job.archive) {
+            if (!queue.storage) { throw new HttpProblem('storage_unavailable', '云存储未配置，暂时无法下载'); }
+            const method = resource === 'archive' && request.method === 'HEAD' ? 'HEAD' : 'GET';
+            const target = await queue.storage.url(job.archive, encoding, method, job.filename);
+            if (resource === 'archive-url') { json(response, 200, { url: target }); return; }
+            response.writeHead(302, { Location: target, 'Content-Length': 0 });
+            response.end(); return;
+        }
+        if (resource === 'archive-url') {
+            json(response, 200, { url: spec.servers[0].url + '/backups/' + id + '/archive' }); return;
+        }
+        const file = join(queue.directory(id), is_post ? 'post.json' : 'backup.tar');
+        const sent_file = encoding === 'identity' ? file : await compressed_file(file, encoding);
+        const info = await stat(sent_file);
+        if (encoding !== 'identity') { response.setHeader('Content-Encoding', encoding); }
+        if (!is_post) { response.setHeader('Content-Disposition', archive_disposition(job.filename)); }
+        response.writeHead(200, { 'Content-Type': is_post ? json_type : 'application/x-tar', 'Content-Length': info.size });
+        if (request.method === 'HEAD') { response.end(); return; }
+        await pipeline(createReadStream(sent_file), response);
     }
 }

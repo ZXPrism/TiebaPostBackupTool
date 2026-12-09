@@ -13,6 +13,18 @@ import { remove_local_archive, type ArchiveStore, type StoredArchive } from './s
 import { record_progress } from './progress';
 import { archive_filename } from './filename';
 
+export class ServiceUnavailableError extends Error {
+    constructor() { super('服务正在停止'); }
+}
+
+type JobPosition = Pick<Job, 'created_at' | 'id'>;
+
+export function newest_first(a: JobPosition, b: JobPosition): number {
+    if (a.created_at !== b.created_at) { return a.created_at > b.created_at ? -1 : 1; }
+    if (a.id === b.id) { return 0; }
+    return a.id > b.id ? -1 : 1;
+}
+
 export class QueueFullError extends Error {
     constructor() { super('任务队列已满，请稍后再试'); }
 }
@@ -78,11 +90,20 @@ export class JobQueue {
         this.start();
     }
 
+    health() {
+        let running = false, queued = 0;
+        for (const job of this.jobs.values()) {
+            if (job.status === 'running') { running = true; }
+            if (job.status === 'queued') { queued++; }
+        }
+        return { stopped: this.stopped, running, queued, max_pending: config.max_pending };
+    }
+
     get failure(): AbortSignal { return this.fatal.signal; }
     get(id: string): Job | undefined { return this.jobs.get(id); }
-    list(): Job[] { return [...this.jobs.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)); }
+    list(): Job[] { return [...this.jobs.values()].sort(newest_first); }
     for_post(post_id: number): Job[] {
-        return [...(this.jobs_by_post.get(post_id) ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
+        return [...(this.jobs_by_post.get(post_id) ?? [])].sort(newest_first);
     }
 
     private index_job(job: Job): void {
@@ -103,12 +124,12 @@ export class JobQueue {
     }
 
     async submit(input: unknown): Promise<Job> {
-        if (this.stopped) { throw new Error('服务正在停止'); }
+        if (this.stopped) { throw new ServiceUnavailableError(); }
         const post = parse_post_url(input);
         const previous = this.admissions.get(post.id) ?? this.jobs_by_post.get(post.id)?.find(job => job.status === 'queued' || job.status === 'running');
         if (previous) { return previous; }
         await this.storage?.traffic?.check();
-        if (this.stopped) { throw new Error('服务正在停止'); }
+        if (this.stopped) { throw new ServiceUnavailableError(); }
         const admitting = this.admissions.get(post.id);
         if (admitting) { return admitting; }
         const pending = [...this.jobs.values()].filter(job => job.status === 'queued' || job.status === 'running');

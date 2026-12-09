@@ -1,0 +1,2697 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Tieba Post Backup Tool API",
+    "version": "3.1.0-dev.0",
+    "description": "Public API with wildcard CORS. Submit a post ID with an empty POST, then poll Location until the job is complete or failed. Use a completed job’s backup ID to preview or download the result. Errors use RFC 9457 problem details. OPTIONS returns 204 throughout the API."
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "options": {
+        "operationId": "healthOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "health",
+        "summary": "Check service health and queue occupancy",
+        "responses": {
+          "200": {
+            "description": "Service is running. Queue counts exclude terminal jobs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthStatus"
+                },
+                "example": {
+                  "status": "ok",
+                  "version": "3.1.0-dev.0",
+                  "queue": {
+                    "running": false,
+                    "queued": 0,
+                    "max_pending": 20
+                  }
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable (Service Unavailable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:service_unavailable",
+                  "status": 503,
+                  "title": "Service Unavailable",
+                  "code": "service_unavailable",
+                  "detail": "Service Unavailable"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "healthHead",
+        "summary": "Check service health and queue occupancy",
+        "responses": {
+          "200": {
+            "description": "Service is running. Queue counts exclude terminal jobs."
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          },
+          "503": {
+            "description": "service_unavailable (Service Unavailable)"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "options": {
+        "operationId": "openapiOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "openapi",
+        "summary": "Read the OpenAPI 3.1.0 contract",
+        "responses": {
+          "200": {
+            "description": "Deployment-specific OpenAPI document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "openapiHead",
+        "summary": "Read the OpenAPI 3.1.0 contract",
+        "responses": {
+          "200": {
+            "description": "Deployment-specific OpenAPI document."
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          }
+        }
+      }
+    },
+    "/docs": {
+      "options": {
+        "operationId": "docsOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "docs",
+        "summary": "Browse the API documentation",
+        "responses": {
+          "200": {
+            "description": "Self-contained HTML reference.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "docsHead",
+        "summary": "Browse the API documentation",
+        "responses": {
+          "200": {
+            "description": "Self-contained HTML reference."
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          }
+        }
+      }
+    },
+    "/posts/{post_id}": {
+      "parameters": [
+        {
+          "name": "post_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "description": "Decimal integer from 1 to 9007199254740991, without leading zeros."
+        }
+      ],
+      "options": {
+        "operationId": "getPostOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getPost",
+        "summary": "Find completed backups and the active job",
+        "responses": {
+          "200": {
+            "description": "Backups ordered by backup_date descending. last_attempt_failed is false while a job is active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostBackups"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_post_id (Invalid Post ID)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_post_id",
+                  "status": 400,
+                  "title": "Invalid Post ID",
+                  "code": "invalid_post_id",
+                  "detail": "Invalid Post ID"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "getPostHead",
+        "summary": "Find completed backups and the active job",
+        "responses": {
+          "200": {
+            "description": "Backups ordered by backup_date descending. last_attempt_failed is false while a job is active."
+          },
+          "400": {
+            "description": "invalid_post_id (Invalid Post ID)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          }
+        }
+      }
+    },
+    "/posts/{post_id}/jobs": {
+      "parameters": [
+        {
+          "name": "post_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "description": "Decimal integer from 1 to 9007199254740991, without leading zeros."
+        }
+      ],
+      "options": {
+        "operationId": "submitJobOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "post": {
+        "operationId": "submitJob",
+        "summary": "Submit an empty request to start or join a backup job",
+        "responses": {
+          "202": {
+            "description": "Poll the job at Location. While the queue is open, submissions for the same post reuse its active job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                },
+                "example": {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "post_id": 123,
+                  "url": "https://tieba.baidu.com/p/123",
+                  "status": "queued",
+                  "created_at": "2026-12-08T12:05:00.000Z",
+                  "updated_at": "2026-12-08T12:05:00.000Z"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "URL of the target resource.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_post_id (Invalid Post ID); unexpected_body (Unexpected Request Body)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_post_id",
+                  "status": 400,
+                  "title": "Invalid Post ID",
+                  "code": "invalid_post_id",
+                  "detail": "Invalid Post ID"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "POST",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "payload_too_large (Content Too Large)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:payload_too_large",
+                  "status": 413,
+                  "title": "Content Too Large",
+                  "code": "payload_too_large",
+                  "detail": "Content Too Large"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "service_unavailable (Service Unavailable); queue_full (Queue Full); disk_space (Insufficient Disk Space); traffic_limit (Daily Traffic Limit Reached); traffic_unavailable (Traffic Monitoring Unavailable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:service_unavailable",
+                  "status": 503,
+                  "title": "Service Unavailable",
+                  "code": "service_unavailable",
+                  "detail": "Service Unavailable"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until traffic monitoring can be retried.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs": {
+      "parameters": [
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "running",
+                "complete",
+                "failed"
+              ]
+            },
+            "minItems": 1
+          },
+          "description": "Comma-separated statuses. Empty segments are invalid.",
+          "style": "form",
+          "explode": false
+        },
+        {
+          "name": "post_id",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "description": "Decimal integer from 1 to 9007199254740991, without leading zeros."
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          },
+          "description": "Page size from 1 to 100, without leading zeros. Defaults to 50."
+        },
+        {
+          "name": "cursor",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{82}$"
+          },
+          "description": "Use next_cursor from the previous page with the same filters."
+        }
+      ],
+      "options": {
+        "operationId": "listJobsOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "listJobs",
+        "summary": "List jobs newest first, ordered by creation time and UUID",
+        "responses": {
+          "200": {
+            "description": "Use next_cursor for the next page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_post_id (Invalid Post ID); invalid_status (Invalid Status Filter); invalid_limit (Invalid Limit); invalid_cursor (Invalid Cursor)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_post_id",
+                  "status": 400,
+                  "title": "Invalid Post ID",
+                  "code": "invalid_post_id",
+                  "detail": "Invalid Post ID"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "listJobsHead",
+        "summary": "List jobs newest first, ordered by creation time and UUID",
+        "responses": {
+          "200": {
+            "description": "Use next_cursor for the next page."
+          },
+          "400": {
+            "description": "invalid_post_id (Invalid Post ID); invalid_status (Invalid Status Filter); invalid_limit (Invalid Limit); invalid_cursor (Invalid Cursor)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          }
+        }
+      }
+    },
+    "/jobs/{job_id}": {
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "description": "Canonical lowercase job UUID."
+        }
+      ],
+      "options": {
+        "operationId": "getJobOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getJob",
+        "summary": "Poll a job by ID",
+        "responses": {
+          "200": {
+            "description": "Current state of the job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                },
+                "example": {
+                  "id": "550e8400-e29b-41d4-a716-446655440001",
+                  "post_id": 123,
+                  "url": "https://tieba.baidu.com/p/123",
+                  "status": "queued",
+                  "created_at": "2026-12-08T12:05:00.000Z",
+                  "updated_at": "2026-12-08T12:05:00.000Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_job_id (Invalid Job ID)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_job_id",
+                  "status": 400,
+                  "title": "Invalid Job ID",
+                  "code": "invalid_job_id",
+                  "detail": "Invalid Job ID"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found (Not Found)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_found",
+                  "status": 404,
+                  "title": "Not Found",
+                  "code": "not_found",
+                  "detail": "Not Found"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "getJobHead",
+        "summary": "Poll a job by ID",
+        "responses": {
+          "200": {
+            "description": "Current state of the job."
+          },
+          "400": {
+            "description": "invalid_job_id (Invalid Job ID)"
+          },
+          "404": {
+            "description": "not_found (Not Found)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          }
+        }
+      }
+    },
+    "/backups/{backup_id}": {
+      "parameters": [
+        {
+          "name": "backup_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "description": "UUID of a completed job."
+        }
+      ],
+      "options": {
+        "operationId": "getBackupOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getBackup",
+        "summary": "Read completed backup metadata",
+        "responses": {
+          "200": {
+            "description": "Completed backup.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_backup_id",
+                  "status": 400,
+                  "title": "Invalid Backup ID",
+                  "code": "invalid_backup_id",
+                  "detail": "Invalid Backup ID"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found (Not Found)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_found",
+                  "status": 404,
+                  "title": "Not Found",
+                  "code": "not_found",
+                  "detail": "Not Found"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "getBackupHead",
+        "summary": "Read completed backup metadata",
+        "responses": {
+          "200": {
+            "description": "Completed backup."
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)"
+          },
+          "404": {
+            "description": "not_found (Not Found)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          }
+        }
+      }
+    },
+    "/backups/{backup_id}/snapshot": {
+      "parameters": [
+        {
+          "name": "backup_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "description": "UUID of a completed job."
+        }
+      ],
+      "options": {
+        "operationId": "getSnapshotOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getSnapshot",
+        "summary": "Preview up to five main floors",
+        "responses": {
+          "200": {
+            "description": "Floor content contains HTML with archive-local image references.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_backup_id",
+                  "status": 400,
+                  "title": "Invalid Backup ID",
+                  "code": "invalid_backup_id",
+                  "detail": "Invalid Backup ID"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found (Not Found)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_found",
+                  "status": 404,
+                  "title": "Not Found",
+                  "code": "not_found",
+                  "detail": "Not Found"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "getSnapshotHead",
+        "summary": "Preview up to five main floors",
+        "responses": {
+          "200": {
+            "description": "Floor content contains HTML with archive-local image references."
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)"
+          },
+          "404": {
+            "description": "not_found (Not Found)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          }
+        }
+      }
+    },
+    "/backups/{backup_id}/post": {
+      "parameters": [
+        {
+          "name": "backup_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "description": "UUID of a completed job."
+        },
+        {
+          "name": "Accept-Encoding",
+          "in": "header",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "Supported representations are gzip and identity."
+        }
+      ],
+      "options": {
+        "operationId": "getExportedPostOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getExportedPost",
+        "summary": "Read the archived post as JSON",
+        "responses": {
+          "200": {
+            "description": "Same structured post as post.json inside the archive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportedPost"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Encoding": {
+                "description": "gzip when compressed.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_backup_id",
+                  "status": 400,
+                  "title": "Invalid Backup ID",
+                  "code": "invalid_backup_id",
+                  "detail": "Invalid Backup ID"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found (Not Found)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_found",
+                  "status": 404,
+                  "title": "Not Found",
+                  "code": "not_found",
+                  "detail": "Not Found"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable (Not Acceptable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_acceptable",
+                  "status": 406,
+                  "title": "Not Acceptable",
+                  "code": "not_acceptable",
+                  "detail": "Not Acceptable"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "traffic_limit (Daily Traffic Limit Reached); traffic_unavailable (Traffic Monitoring Unavailable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:traffic_limit",
+                  "status": 503,
+                  "title": "Daily Traffic Limit Reached",
+                  "code": "traffic_limit",
+                  "detail": "Daily Traffic Limit Reached"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until traffic monitoring can be retried.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "getExportedPostHead",
+        "summary": "Read the archived post as JSON",
+        "responses": {
+          "200": {
+            "description": "Same structured post as post.json inside the archive.",
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Encoding": {
+                "description": "gzip when compressed.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)"
+          },
+          "404": {
+            "description": "not_found (Not Found)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable (Not Acceptable)",
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          },
+          "503": {
+            "description": "traffic_limit (Daily Traffic Limit Reached); traffic_unavailable (Traffic Monitoring Unavailable)",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until traffic monitoring can be retried.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/backups/{backup_id}/archive": {
+      "parameters": [
+        {
+          "name": "backup_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "description": "UUID of a completed job."
+        },
+        {
+          "name": "Accept-Encoding",
+          "in": "header",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "Supported representations are gzip and identity."
+        }
+      ],
+      "options": {
+        "operationId": "getArchiveOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getArchive",
+        "summary": "Download the TAR archive",
+        "responses": {
+          "200": {
+            "description": "Local archive stream.",
+            "content": {
+              "application/x-tar": {
+                "schema": {}
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment with suggested filename.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Encoding": {
+                "description": "gzip when compressed.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Redirect to a short-lived signed COS URL for this HTTP method.",
+            "headers": {
+              "Location": {
+                "description": "URL of the target resource.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_backup_id",
+                  "status": 400,
+                  "title": "Invalid Backup ID",
+                  "code": "invalid_backup_id",
+                  "detail": "Invalid Backup ID"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found (Not Found)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_found",
+                  "status": 404,
+                  "title": "Not Found",
+                  "code": "not_found",
+                  "detail": "Not Found"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable (Not Acceptable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_acceptable",
+                  "status": 406,
+                  "title": "Not Acceptable",
+                  "code": "not_acceptable",
+                  "detail": "Not Acceptable"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "traffic_limit (Daily Traffic Limit Reached); traffic_unavailable (Traffic Monitoring Unavailable); storage_unavailable (Storage Unavailable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:traffic_limit",
+                  "status": 503,
+                  "title": "Daily Traffic Limit Reached",
+                  "code": "traffic_limit",
+                  "detail": "Daily Traffic Limit Reached"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until traffic monitoring can be retried.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "getArchiveHead",
+        "summary": "Download the TAR archive",
+        "responses": {
+          "200": {
+            "description": "Local archive stream.",
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment with suggested filename.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Encoding": {
+                "description": "gzip when compressed.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Redirect to a short-lived signed COS URL for this HTTP method.",
+            "headers": {
+              "Location": {
+                "description": "URL of the target resource.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)"
+          },
+          "404": {
+            "description": "not_found (Not Found)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable (Not Acceptable)",
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          },
+          "503": {
+            "description": "traffic_limit (Daily Traffic Limit Reached); traffic_unavailable (Traffic Monitoring Unavailable); storage_unavailable (Storage Unavailable)",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until traffic monitoring can be retried.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/backups/{backup_id}/archive-url": {
+      "parameters": [
+        {
+          "name": "backup_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "description": "UUID of a completed job."
+        },
+        {
+          "name": "Accept-Encoding",
+          "in": "header",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "description": "Supported representations are gzip and identity."
+        }
+      ],
+      "options": {
+        "operationId": "getArchiveUrlOptions",
+        "summary": "CORS preflight",
+        "responses": {
+          "204": {
+            "description": "Public cross-origin access allowed."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getArchiveUrl",
+        "summary": "Resolve the archive download URL",
+        "responses": {
+          "200": {
+            "description": "Local archive path or short-lived signed COS GET URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveUrl"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:invalid_backup_id",
+                  "status": 400,
+                  "title": "Invalid Backup ID",
+                  "code": "invalid_backup_id",
+                  "detail": "Invalid Backup ID"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found (Not Found)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_found",
+                  "status": 404,
+                  "title": "Not Found",
+                  "code": "not_found",
+                  "detail": "Not Found"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:method_not_allowed",
+                  "status": 405,
+                  "title": "Method Not Allowed",
+                  "code": "method_not_allowed",
+                  "detail": "Method Not Allowed"
+                }
+              }
+            },
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable (Not Acceptable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:not_acceptable",
+                  "status": 406,
+                  "title": "Not Acceptable",
+                  "code": "not_acceptable",
+                  "detail": "Not Acceptable"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:internal_error",
+                  "status": 500,
+                  "title": "Internal Server Error",
+                  "code": "internal_error",
+                  "detail": "Internal Server Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "traffic_limit (Daily Traffic Limit Reached); traffic_unavailable (Traffic Monitoring Unavailable); storage_unavailable (Storage Unavailable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                },
+                "example": {
+                  "type": "urn:tieba-backup:error:traffic_limit",
+                  "status": 503,
+                  "title": "Daily Traffic Limit Reached",
+                  "code": "traffic_limit",
+                  "detail": "Daily Traffic Limit Reached"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until traffic monitoring can be retried.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "getArchiveUrlHead",
+        "summary": "Resolve the archive download URL",
+        "responses": {
+          "200": {
+            "description": "Local archive path or short-lived signed COS GET URL.",
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_backup_id (Invalid Backup ID)"
+          },
+          "404": {
+            "description": "not_found (Not Found)"
+          },
+          "405": {
+            "description": "method_not_allowed (Method Not Allowed)",
+            "headers": {
+              "Allow": {
+                "description": "GET, HEAD",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "not_acceptable (Not Acceptable)",
+            "headers": {
+              "Vary": {
+                "description": "Accept-Encoding",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error (Internal Server Error)"
+          },
+          "503": {
+            "description": "traffic_limit (Daily Traffic Limit Reached); traffic_unavailable (Traffic Monitoring Unavailable); storage_unavailable (Storage Unavailable)",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until traffic monitoring can be retried.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "JobPhase": {
+        "type": "string",
+        "enum": [
+          "floors",
+          "replies",
+          "images",
+          "packaging",
+          "uploading"
+        ]
+      },
+      "FailureReason": {
+        "type": "string",
+        "enum": [
+          "post_unavailable",
+          "disk_space",
+          "traffic_limit"
+        ]
+      },
+      "ProgressCount": {
+        "type": "object",
+        "properties": {
+          "current": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "current",
+          "complete"
+        ],
+        "additionalProperties": false
+      },
+      "BackupSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "title": {
+            "type": "string"
+          },
+          "backup_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "floor_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "image_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "backup_date",
+          "filename",
+          "floor_count",
+          "image_count"
+        ],
+        "additionalProperties": false
+      },
+      "JobBase": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "post_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://tieba\\.baidu\\.com/p/[1-9][0-9]*$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "post_id",
+          "url",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      },
+      "QueuedJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "post_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://tieba\\.baidu\\.com/p/[1-9][0-9]*$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "const": "queued"
+          }
+        },
+        "required": [
+          "id",
+          "post_id",
+          "url",
+          "created_at",
+          "updated_at",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "RunningJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "post_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://tieba\\.baidu\\.com/p/[1-9][0-9]*$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "const": "running"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/JobPhase"
+          },
+          "overall": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 99
+          },
+          "progress": {
+            "$ref": "#/components/schemas/ProgressCount"
+          },
+          "remaining_seconds": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "post_id",
+          "url",
+          "created_at",
+          "updated_at",
+          "status",
+          "phase",
+          "overall"
+        ],
+        "additionalProperties": false
+      },
+      "CompleteJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "post_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://tieba\\.baidu\\.com/p/[1-9][0-9]*$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "const": "complete"
+          },
+          "backup": {
+            "$ref": "#/components/schemas/BackupSummary"
+          }
+        },
+        "required": [
+          "id",
+          "post_id",
+          "url",
+          "created_at",
+          "updated_at",
+          "status",
+          "backup"
+        ],
+        "additionalProperties": false
+      },
+      "FailedJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "post_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://tieba\\.baidu\\.com/p/[1-9][0-9]*$"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "const": "failed"
+          },
+          "failure_reason": {
+            "$ref": "#/components/schemas/FailureReason"
+          }
+        },
+        "required": [
+          "id",
+          "post_id",
+          "url",
+          "created_at",
+          "updated_at",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "ActiveJob": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/QueuedJob"
+          },
+          {
+            "$ref": "#/components/schemas/RunningJob"
+          }
+        ]
+      },
+      "Job": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/QueuedJob"
+          },
+          {
+            "$ref": "#/components/schemas/RunningJob"
+          },
+          {
+            "$ref": "#/components/schemas/CompleteJob"
+          },
+          {
+            "$ref": "#/components/schemas/FailedJob"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "status",
+          "mapping": {
+            "queued": "#/components/schemas/QueuedJob",
+            "running": "#/components/schemas/RunningJob",
+            "complete": "#/components/schemas/CompleteJob",
+            "failed": "#/components/schemas/FailedJob"
+          }
+        }
+      },
+      "JobList": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{82}$"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "PostBackups": {
+        "type": "object",
+        "properties": {
+          "post_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://tieba\\.baidu\\.com/p/[1-9][0-9]*$"
+          },
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupSummary"
+            }
+          },
+          "active_job": {
+            "$ref": "#/components/schemas/ActiveJob"
+          },
+          "last_attempt_failed": {
+            "type": "boolean"
+          },
+          "failure_reason": {
+            "$ref": "#/components/schemas/FailureReason"
+          }
+        },
+        "required": [
+          "post_id",
+          "url",
+          "backups",
+          "last_attempt_failed"
+        ],
+        "additionalProperties": false
+      },
+      "HealthStatus": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "version": {
+            "type": "string"
+          },
+          "queue": {
+            "type": "object",
+            "properties": {
+              "running": {
+                "type": "boolean"
+              },
+              "queued": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_pending": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "running",
+              "queued",
+              "max_pending"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "queue"
+        ],
+        "additionalProperties": false
+      },
+      "BackupDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "title": {
+            "type": "string"
+          },
+          "backup_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "floor_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "image_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "post_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://tieba\\.baidu\\.com/p/[1-9][0-9]*$"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "backup_date",
+          "filename",
+          "floor_count",
+          "image_count",
+          "post_id",
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "SnapshotFloor": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "author": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "author",
+          "date",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "floors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotFloor"
+            },
+            "maxItems": 5
+          }
+        },
+        "required": [
+          "floors"
+        ],
+        "additionalProperties": false
+      },
+      "Comment": {
+        "type": "object",
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "is_guest": {
+            "type": "boolean"
+          },
+          "ip_location": {
+            "type": "string"
+          },
+          "avatar_url": {
+            "type": "string"
+          },
+          "homepage_url": {
+            "type": "string"
+          },
+          "reply_to_author": {
+            "type": "string"
+          },
+          "reply_to_homepage_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "author",
+          "date",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "Floor": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "comment": {
+            "$ref": "#/components/schemas/Comment"
+          },
+          "sub_comment_list": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Comment"
+            }
+          }
+        },
+        "required": [
+          "index",
+          "comment"
+        ],
+        "additionalProperties": false
+      },
+      "ImageMap": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "ExportedPost": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "title": {
+            "type": "string"
+          },
+          "tieba_name": {
+            "type": "string"
+          },
+          "tieba_url": {
+            "type": "string"
+          },
+          "page_cnt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "comment_cnt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "floor_list": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Floor"
+            }
+          },
+          "image_map": {
+            "$ref": "#/components/schemas/ImageMap"
+          },
+          "backup_date": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "tieba_name",
+          "tieba_url",
+          "page_cnt",
+          "comment_cnt",
+          "floor_list",
+          "backup_date"
+        ],
+        "additionalProperties": false
+      },
+      "ArchiveUrl": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri-reference"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "invalid_post_id",
+          "invalid_job_id",
+          "invalid_backup_id",
+          "invalid_status",
+          "invalid_limit",
+          "invalid_cursor",
+          "unexpected_body",
+          "not_found",
+          "method_not_allowed",
+          "not_acceptable",
+          "payload_too_large",
+          "queue_full",
+          "disk_space",
+          "traffic_limit",
+          "traffic_unavailable",
+          "storage_unavailable",
+          "service_unavailable",
+          "internal_error"
+        ]
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "format": "uri"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "code"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

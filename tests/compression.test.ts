@@ -101,12 +101,12 @@ test('existing local backups download with the title in both encodings and retai
     assert(address && typeof address !== 'string');
     const origin = `http://127.0.0.1:${address.port}`;
     try {
-        for (const endpoint of ['download', 'post.json']) {
-            const url: string = `${origin}/api/jobs/${job.id}/${endpoint}`;
-            const original = endpoint === 'download' ? archive : Buffer.from(json);
-            const disposition = endpoint === 'download'
+        for (const endpoint of ['archive', 'post']) {
+            const url: string = `${origin}/api/v1/backups/${job.id}/${endpoint}`;
+            const original = endpoint === 'archive' ? archive : Buffer.from(json);
+            const disposition = endpoint === 'archive'
                 ? `attachment; filename="backup.tar"; filename*=UTF-8''${encodeURIComponent('摄影吧_早春 🌱！.tar')}`
-                : "attachment; filename=\"post.json\"; filename*=UTF-8''post.json";
+                : undefined;
             for (const encoding of ['gzip']) {
                 const headers = { 'Accept-Encoding': encoding };
                 const response = await raw(url, headers);
@@ -116,7 +116,7 @@ test('existing local backups download with the title in both encodings and retai
                 assert.equal(Number(response.headers['content-length']), response.bytes.length);
                 assert(response.bytes.length < original.length);
                 assert.deepEqual(gunzipSync(response.bytes), original);
-                assert.equal(response.headers['content-type'], endpoint === 'download' ? 'application/x-tar' : 'application/json');
+                assert.equal(response.headers['content-type'], endpoint === 'archive' ? 'application/x-tar' : 'application/json; charset=utf-8');
                 assert.equal(response.headers['content-disposition'], disposition);
                 const head = await raw(url, headers, 'HEAD');
                 assert.equal(head.headers['content-disposition'], disposition);
@@ -133,7 +133,7 @@ test('existing local backups download with the title in both encodings and retai
             }
             assert.equal((await raw(url, { 'Accept-Encoding': '*;q=0' })).status, 406);
         }
-        assert.equal((await raw(`${origin}/api/jobs/${job.id}/backup.tar.http.gzip`)).status, 404);
+        assert.equal((await raw(`${origin}/api/v1/backups/${job.id}/backup.tar.http.gzip`)).status, 404);
     } finally {
         await queue.close();
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

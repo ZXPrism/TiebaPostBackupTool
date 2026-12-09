@@ -1,7 +1,7 @@
-import type { ActiveBackup } from '../shared/service-contract';
+import type { RunningJob } from '../shared/service-contract';
 import type { Job, Progress } from './model';
 
-function describe_progress(value: Progress): Pick<ActiveBackup, 'phase' | 'progress' | 'overall'> {
+function describe_progress(value: Progress): Pick<RunningJob, 'phase' | 'progress' | 'overall'> {
     const collection = value.collection;
     const phase = value.stage === '上传备份' ? 'uploading' : value.stage === '下载图片' ? 'images'
         : ['整理图片', '打包文件', '准备下载文件'].includes(value.stage) ? 'packaging'
@@ -18,7 +18,7 @@ function describe_progress(value: Progress): Pick<ActiveBackup, 'phase' | 'progr
 }
 
 /** Persist the measurement origin with the job, independently of when a visitor opens the page. */
-export function record_progress(job: Job, progress: Progress, now = Date.now()): ActiveBackup['phase'] {
+export function record_progress(job: Job, progress: Progress, now = Date.now()): RunningJob['phase'] {
     const previous = describe_progress(job.progress).progress;
     job.progress = { ...progress, collection: progress.collection ?? job.progress.collection };
     const current = describe_progress(job.progress);
@@ -31,9 +31,8 @@ export function record_progress(job: Job, progress: Progress, now = Date.now()):
     return current.phase;
 }
 
-export function active_backup(job: Job, now = Date.now()): ActiveBackup {
-    if (job.status === 'queued') { return { status: 'queued', phase: 'floors', overall: 0 }; }
-    const result: ActiveBackup = { status: 'running', ...describe_progress(job.progress) };
+export function running_progress(job: Job, now = Date.now()): Pick<RunningJob, 'phase' | 'overall' | 'progress' | 'remaining_seconds'> {
+    const result: ReturnType<typeof running_progress> = describe_progress(job.progress);
     const { progress, phase } = result;
     const timing = job.phase_timing;
     if (!progress || progress.total === undefined) { return result; }

@@ -1,5 +1,5 @@
 import type { Progress } from '../shared/progress';
-import type { ActiveBackup, BackupSummary, PostBackups } from '../shared/service-contract';
+import type { JobPhase, BackupSummary, FailureReason } from '../shared/service-contract';
 export type { Progress } from '../shared/progress';
 
 export type Job = {
@@ -10,26 +10,9 @@ export type Job = {
     created_at: string;
     updated_at: string;
     progress: Progress;
-    phase_timing?: { phase: ActiveBackup['phase']; started_at: number; initial_current: number };
+    phase_timing?: { phase: JobPhase; started_at: number; initial_current: number };
     error?: string;
-    failure_reason?: PostBackups['failure_reason'];
+    failure_reason?: FailureReason;
 } & ({ status: 'queued' | 'running' | 'failed' } | ({ status: 'complete' } & Omit<BackupSummary, 'id'>));
 
-export function parse_post_url(input: unknown): { id: number; url: string } {
-    if (typeof input !== 'string') {
-        throw new Error('请输入贴吧贴子链接或贴子 ID');
-    }
-    const value = input.trim();
-    let url: URL;
-    try { url = new URL(/^\d+$/.test(value) ? `https://tieba.baidu.com/p/${value}` : value); }
-    catch { throw new Error('请输入贴吧贴子链接或贴子 ID'); }
-    // Only the complete ID path segment identifies the post; suffixes never affect collection.
-    const match = url.pathname.match(/^\/p\/(\d+)(?:\/|$)/);
-    if (!['http:', 'https:'].includes(url.protocol) || url.hostname !== 'tieba.baidu.com'
-        || url.port || url.username || url.password || !match) {
-        throw new Error('仅支持 https://tieba.baidu.com/p/贴子ID');
-    }
-    const id = Number(match[1]);
-    if (!Number.isSafeInteger(id) || id <= 0) { throw new Error('贴子 ID 无效'); }
-    return { id, url: `https://tieba.baidu.com/p/${id}` };
-}
+export { parse_post_url } from '../shared/post-url';
