@@ -340,7 +340,7 @@ function render_active(active?: ActiveJob): void {
         : count.total === undefined ? `已处理 ${count.current} ${unit}，总量待确认`
         : `${count.current} / ${count.complete || ['images', 'uploading'].includes(active.phase) ? '' : '约 '}${count.total} ${unit}${count.complete ? ' · 已完成' : ''}`;
     update_meter('phase', count);
-    eta.textContent = active.remaining_seconds !== undefined ? '预计剩余 ' + format_remaining_time(active.remaining_seconds)
+    eta.textContent = active.remaining_seconds !== undefined ? '预计剩余' + format_remaining_time(active.remaining_seconds)
         : active.phase === 'packaging' ? '暂无法估算' : '估算中…';
 }
 
