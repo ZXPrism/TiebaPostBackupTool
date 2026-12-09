@@ -1,5 +1,5 @@
 import type { ActiveJob, ArchiveUrl, BackupSummary, HealthStatus, Job, JobList, PostBackups, ProblemDetails, QueuedJob, Snapshot } from '../../shared/service-contract';
-import { parse_post_id, parse_post_input } from '../../shared/post-url';
+import { parse_post_input } from '../../shared/post-url';
 import { format_remaining_time, type ProgressCount } from '../../shared/progress';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -234,9 +234,6 @@ async function lookup(id: number): Promise<void> {
         position = undefined;
         element('results').hidden = true;
     }
-    const url = new URL(window.location.href);
-    url.searchParams.set('post', String(id));
-    history.replaceState(null, '', url);
     notify('正在查询…');
     void refresh_health();
     try {
@@ -456,12 +453,3 @@ function render_backups(backups: BackupSummary[]): void {
 setup_theme();
 setup_manual();
 void refresh_health();
-const initial_post = new URL(window.location.href).searchParams.get('post');
-if (initial_post !== null) {
-    try {
-        const id = parse_post_id(initial_post);
-        input.value = 'https://tieba.baidu.com/p/' + id;
-        clear.hidden = false;
-        void lookup(id);
-    } catch { /* Invalid bookmarks leave the lookup form available. */ }
-}
