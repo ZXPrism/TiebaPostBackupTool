@@ -356,7 +356,7 @@ export async function collect_api(
         previous_page = page.current_page === undefined ? undefined : integer(page.current_page, 'page.current_page', 1);
         const total = integer(page.total_page, 'page.total_page', 1);
         if (total > max_pages) { throw new Error(`接口页数 ${total} 超过 ${max_pages} 页限制`); }
-        integer(thread.valid_post_num, 'thread.valid_post_num', 1);
+        const floor_count = integer(thread.valid_post_num, 'thread.valid_post_num', 1);
         const reply_count = integer(thread.reply_num, 'thread.reply_num');
         if (!metadata) {
             const forum = object(result.forum, 'forum');
@@ -368,7 +368,11 @@ export async function collect_api(
                 page_cnt: total, comment_cnt: Math.max(0, reply_count - 1),
             };
         }
-        const posts = array(result.post_list, 'post_list').map(value => object(value, 'post'));
+        finished = !flag(page.has_more, 'page.has_more');
+        // Tieba can omit post_list when the opening floor is the entire thread.
+        const opening_only = number === 1 && total === 1 && finished && floor_count === 1 && reply_count <= 1;
+        const posts = array(result.post_list === undefined && opening_only ? [] : result.post_list, 'post_list')
+            .map(value => object(value, 'post'));
         const batch = number === 1 ? [object(result.first_floor, 'first_floor'), ...posts] : posts;
         if (number === 1 && integer(batch[0].floor, 'first_floor.floor', 1) !== 1) { throw new Error('接口未返回第 1 楼，无法完整备份'); }
         const batch_ids = new Set<number>();
@@ -422,7 +426,6 @@ export async function collect_api(
                 (pinned ? pinned_floors : collected_floors).push({ ...rendered, floor, sub_post_number: post.sub_post_number, replies });
             } catch (error) { throw content_error(error, post.floor, post.id); }
         }
-        finished = !flag(page.has_more, 'page.has_more');
         collection.pages = { current: number, total: finished ? number : Math.max(total, number + 1), complete: finished };
         await report({ stage: '采集贴子', current: number, total: collection.pages.total });
         if (finished) { break; }

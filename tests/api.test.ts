@@ -627,6 +627,29 @@ test('empty successful cursor response resumes on a numbered page with a verifie
     }
 });
 
+test('a zero-reply thread can omit post_list and still preserve its opening floor', async () => {
+    const record = structuredClone(fixtures[0]);
+    const response = record.response;
+    Object.assign(response.page as object, { total_page: 1, has_more: 0 });
+    Object.assign(response.thread as object, { valid_post_num: 1, reply_num: 1 });
+    delete response.post_list;
+    const collect = () => collect_api(baseline.id, replay([record]).request, progress, signal);
+    const result = await collect();
+    assert.equal(result.metadata.comment_cnt, 0);
+    assert.equal(result.metadata.page_cnt, 1);
+    assert.equal(result.floors.length, 1);
+    assert.equal(result.floors[0].index, 1);
+    assert.equal(result.floors[0].comment.content, baseline.floor_list[0].comment.content);
+    assert.equal(result.floors[0].comment.author, baseline.floor_list[0].comment.author);
+    assert.equal(result.floors[0].sub_comment_list, undefined);
+
+    response.post_list = null;
+    await assert.rejects(collect(), /post_list/);
+    delete response.post_list;
+    Object.assign(response.thread as object, { valid_post_num: 2, reply_num: 2 });
+    await assert.rejects(collect(), /post_list/);
+});
+
 test('API accepts changing page and reply totals while keeping the initial thread metadata', async () => {
     for (const delta of [-1, 1]) {
         for (const field of ['total_page', 'valid_post_num', 'reply_num']) {
