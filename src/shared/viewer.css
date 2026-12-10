@@ -207,7 +207,8 @@ body.viewer-active main { max-width: 800px; }
 /* --- Left Vertical Floating Control Rail --- */
 .viewer-rail-wrap {
     position: fixed;
-    top: 50%;
+    /* Keep the rail steady as mobile browser controls appear and disappear. */
+    top: 50svh;
     left: max(12px, calc(50% - 410px - 56px));
     transform: translateY(-50%);
     z-index: 30;
