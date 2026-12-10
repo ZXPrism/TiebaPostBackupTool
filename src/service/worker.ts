@@ -4,6 +4,7 @@ import { archive_filename } from './filename';
 import { stat, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { finalize_post } from '../shared/post';
+import { ImageHandler } from '../shared/image_handler';
 import type { BackupSummary } from '../shared/service-contract';
 import { create_snapshot } from './snapshot';
 import { allowed_url } from './resource-url';
@@ -14,7 +15,7 @@ import type { Job, Progress } from './model';
 import { compressed_file } from './compression';
 import type { Log } from './logging';
 import { HttpTransportError, open_http_session, type HttpSession } from './transport';
-import { save_image, save_images } from './images';
+import { EmptyImageError, save_image, save_images } from './images';
 
 export type Runner = (job: Job, directory: string, progress: (value: Progress) => Promise<void>, signal: AbortSignal, log?: Log) => Promise<Omit<BackupSummary, 'id'>>;
 
@@ -63,7 +64,8 @@ export function create_runner(
                 async summary => { await log?.('warn', 'api_fold_summary_unresolved', { ...summary,
                     message: '接口标记存在折叠内容，但遍历楼层后未返回具体折叠楼层，继续备份已返回内容' }); });
             let image_error: unknown;
-            const post = finalize_post(metadata, floors);
+            const images = new ImageHandler();
+            const post = finalize_post(metadata, floors, images);
             const post_path = join(directory, 'post.json');
             const download_count = Object.keys(post.image_map || {}).length;
             await progress({ stage: '下载图片', current: 0, total: download_count });
@@ -78,6 +80,7 @@ export function create_runner(
                         }, signal)), path, signal);
                     } catch (error) {
                         signal.throwIfAborted();
+                        if (error instanceof EmptyImageError && images.avatar_only_urls.has(url)) { return 'empty-avatar'; }
                         if (!image_error && error instanceof HttpTransportError && retries < 3) {
                             await log?.('warn', 'image_retry', { url, attempt: retries + 1, next_attempt: retries + 2,
                                 reason: error.message });

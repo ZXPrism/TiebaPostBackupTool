@@ -11,6 +11,9 @@ import type { Post } from '../shared/types';
 import { config } from './config';
 
 export interface SavedImage extends ArchiveFile { sha256: string }
+export class EmptyImageError extends Error {}
+
+const white_avatar = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" viewBox="0 0 1 1"><rect width="1" height="1" fill="#fff"/></svg>';
 
 /** Hash while saving; an interrupted attempt leaves no bytes for the next retry. */
 export async function save_image(source: AsyncIterable<Uint8Array>, path: string, signal: AbortSignal): Promise<SavedImage> {
@@ -20,11 +23,11 @@ export async function save_image(source: AsyncIterable<Uint8Array>, path: string
         for await (const chunk of source) {
             signal.throwIfAborted();
             size += chunk.byteLength;
-            if (size > config.max_image_bytes) { throw new Error(`图片为空或超过 ${config.max_image_bytes} 字节`); }
+            if (size > config.max_image_bytes) { throw new Error(`图片超过 ${config.max_image_bytes} 字节`); }
             hash.update(chunk);
             yield chunk;
         }
-        if (!size) { throw new Error(`图片为空或超过 ${config.max_image_bytes} 字节`); }
+        if (!size) { throw new EmptyImageError('图片为空'); }
     }
     try {
         await pipeline(Readable.from(chunks(), { objectMode: false, highWaterMark: 1024 * 1024 }),
@@ -38,14 +41,14 @@ export async function save_image(source: AsyncIterable<Uint8Array>, path: string
 
 /** Keep the existing concurrency and pacing, and retain the first source name for identical bytes. */
 export async function save_images(post: Post, directory: string,
-    download: (url: string, path: string) => Promise<SavedImage>,
+    download: (url: string, path: string) => Promise<SavedImage | 'empty-avatar'>,
     progress: (current: number, total: number) => Promise<void>, signal: AbortSignal,
-): Promise<Record<string, ArchiveFile>> {
+): Promise<Record<string, ArchiveFile | string>> {
     await mkdir(directory, { recursive: true });
     const entries = Object.entries(post.image_map || {});
     const aliases = new Map<string, string>();
     const hashes = new Map<string, string>();
-    const files: Record<string, ArchiveFile> = {};
+    const files: Record<string, ArchiveFile | string> = {};
     let completed = 0;
     for (let offset = 0; offset < entries.length; offset += config.image_concurrency) {
         signal.throwIfAborted();
@@ -62,6 +65,11 @@ export async function save_images(post: Post, directory: string,
         });
         for (const [index, image] of saved.entries()) {
             const name = batch[index][1];
+            if (image === 'empty-avatar') {
+                aliases.set(name, 'empty-avatar.svg');
+                files['empty-avatar.svg'] = white_avatar;
+                continue;
+            }
             const existing = hashes.get(image.sha256);
             aliases.set(name, existing || name);
             if (existing) { await rm(image.path); }

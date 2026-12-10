@@ -4,6 +4,7 @@ import { decode_html } from './html';
 export class ImageHandler {
     private image_map: ImageMap = {};
     private image_counter: number = 1;
+    public readonly avatar_only_urls = new Set<string>();
     /**
      * Extract all image URLs from post content and avatars.
      * Returns mapped image URLs.
@@ -11,7 +12,7 @@ export class ImageHandler {
     public process_images(post_html: string, avatar_urls: string[]): ImageMap {
         this.image_map = {};
         this.image_counter = 1;
-
+        this.avatar_only_urls.clear();
 
         // Extract images from content
         const img_tags = post_html.match(/<img[^>]+>/g) || [];
@@ -24,7 +25,8 @@ export class ImageHandler {
 
         // Add avatar URLs
         avatar_urls.forEach(url => {
-            if (url) {
+            if (url && !this.image_map[url]) {
+                this.avatar_only_urls.add(url);
                 this._add_to_image_map(url);
             }
         });

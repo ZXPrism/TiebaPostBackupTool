@@ -811,6 +811,46 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
         'Only the in-flight batch may finish; never start a new batch after a failure');
 });
 
+test('empty floor and reply avatars share a white archive image, while an empty image used in the body fails', async t => {
+    const response = structuredClone(fixtures[0].response);
+    Object.assign(response.page as object, { has_more: 0, total_page: 1 });
+    response.post_list = [];
+    const floor = response.first_floor as Record<string, unknown>;
+    const body_image = { type: 20, src: 'https://tiebapic.baidu.com/body.png', bsize: '30,30' };
+    floor.content = [body_image];
+    floor.sub_post_number = 1;
+    floor.sub_post_list = { sub_post_list: [{ id: 12345, author_id: floor.author_id, time: floor.time,
+        content: [{ type: 0, text: 'reply' }] }] };
+    const context = {
+        close: async () => undefined,
+        request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
+    } as unknown as HttpSession;
+    const runner = create_runner(async function* (_context, url) {
+        if (!url.includes('/portrait/item/')) { yield Buffer.from('body image'); }
+    }, new RequestPacer(0), new RequestPacer(0), async () => context);
+    const job = { id: 'empty-avatar', post_id: baseline.id, url: `https://tieba.baidu.com/p/${baseline.id}`,
+        status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' } };
+    const root = await temp_directory(t, 'tieba-empty-avatar-');
+    await runner(job, root, progress, signal);
+    const files = await read_tar_entries(join(root, 'backup.tar'));
+    const post = JSON.parse(files.get('post.json')?.toString() ?? '') as ExportedPost;
+    const opening = post.floor_list[0];
+    const placeholder = opening.comment.avatar_url;
+    assert(placeholder);
+    assert.equal(opening.sub_comment_list?.[0].avatar_url, placeholder);
+    assert(post.image_map);
+    const avatars = Object.entries(post.image_map).filter(([, name]) => name === placeholder);
+    assert.equal(avatars.length, 2, 'Floor and reply portrait URLs both point to the same file');
+    assert.match(files.get('images/' + placeholder)?.toString() ?? '', /<rect width="1" height="1" fill="#fff"/);
+    assert.equal(files.get('images/' + post.image_map[body_image.src])?.toString(), 'body image');
+    assert.equal([...files.keys()].filter(name => name.startsWith('images/')).length, 2);
+
+    body_image.src = avatars[0][0];
+    const shared = await temp_directory(t, 'tieba-empty-body-');
+    await assert.rejects(runner(job, shared, progress, signal), /第 1 楼.*图片为空/);
+    assert(!(await readdir(shared)).includes('backup.tar'));
+});
+
 test('verified unavailable original produces a complete job with a note in the archive', async t => {
     const { content, source } = JSON.parse(await readFile('tests/regression/api-unavailable-emoticon.json', 'utf8'));
     const response = structuredClone(fixtures[0].response);

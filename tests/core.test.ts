@@ -308,7 +308,9 @@ test('image content deduplication preserves references, source URLs and determin
         return save_image((async function* () { yield Buffer.from(data[name]); })(), path, signal);
     }, async () => undefined, signal);
     assert.deepEqual(Object.keys(unique), ['image_1.png', 'image_3.png']);
-    assert.equal(await readFile(unique['image_1.png'].path, 'utf8'), 'identical');
+    const first = unique['image_1.png'];
+    assert(typeof first === 'object');
+    assert.equal(await readFile(first.path, 'utf8'), 'identical');
     assert.deepEqual((await readdir(root)).sort(), ['image_1.png', 'image_3.png']);
     assert.deepEqual(Object.keys(post.image_map), original_urls);
     assert.equal(post.image_map[original_urls[1]], 'image_1.png');
