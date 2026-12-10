@@ -38,7 +38,9 @@ export function sign_form(parameters: Record<string, string>): Record<string, st
     return { ...form, sign: createHash('md5').update(signature).digest('hex') };
 }
 
-export class PostUnavailableError extends Error {}
+export class PostUnavailableError extends Error {
+    constructor(message: string, readonly failure_reason: 'post_deleted' | 'post_hidden') { super(message); }
+}
 
 class RetryableApiError extends Error {
     constructor(message: string, readonly retry_after_ms = 0) { super(message); }
@@ -83,7 +85,10 @@ export function create_api_request(context: HttpClient, post_url: string, pacer:
             if (result.error_code === undefined) { throw new Error(`${path}: 响应缺少 error_code`); }
             if (result.error_code !== 0 && result.error_code !== '0') {
                 const message = `${path}: error_code=${String(result.error_code)}${typeof result.error_msg === 'string' ? `，${result.error_msg}` : ''}`;
-                if (path === '/c/f/pb/page_pc' && String(result.error_code) === '4') { throw new PostUnavailableError(message); }
+                if (path === '/c/f/pb/page_pc') {
+                    if (result.error_code === 4 || result.error_code === '4') { throw new PostUnavailableError(message, 'post_deleted'); }
+                    if (result.error_code === 350008 || result.error_code === '350008') { throw new PostUnavailableError(message, 'post_hidden'); }
+                }
                 throw new Error(message);
             }
             return result.data ?? result;

@@ -1,5 +1,5 @@
 import pkg from '../../package.json' with { type: 'json' };
-import { problems, statuses, uuid_pattern, type ErrorCode } from '../shared/service-contract';
+import { failure_reasons, problems, statuses, uuid_pattern, type ErrorCode } from '../shared/service-contract';
 
 type Schema = Record<string, unknown>;
 const string = { type: 'string' };
@@ -22,7 +22,7 @@ const job_types = { queued: 'QueuedJob', running: 'RunningJob', complete: 'Compl
 const comment = { author: string, date: string, content: string };
 const schemas = {
     JobPhase: { type: 'string', enum: ['floors', 'replies', 'images', 'packaging', 'uploading'] },
-    FailureReason: { type: 'string', enum: ['post_unavailable', 'disk_space', 'traffic_limit'] },
+    FailureReason: { type: 'string', enum: failure_reasons, description: 'Older failed jobs may report post_unavailable.' },
     ProgressCount: object({ current: count, total: count, complete: boolean }, ['total']),
     BackupSummary: object(backup),
     JobBase: object(base),

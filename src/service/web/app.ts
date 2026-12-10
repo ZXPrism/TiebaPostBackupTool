@@ -180,7 +180,8 @@ function display(post: PostBackups, completed = false): void {
     const failed = submitted_here && post.last_attempt_failed && !post.active_job;
     element('last-failure').hidden = !failed;
     if (failed) {
-        const reasons = { post_unavailable: '贴子无法访问，可能已被删除或被屏蔽。请检查贴子链接或 ID。',
+        const reasons = { post_deleted: '贴子已被删除，无法备份。', post_hidden: '发贴用户被屏蔽，贴子被隐藏，无法备份。',
+            post_unavailable: '贴子无法访问，可能已被删除或被屏蔽。请检查贴子链接或 ID。',
             disk_space: '服务器磁盘空间不足，暂时无法开始备份。', traffic_limit: '服务器日流量已达限额，请明日再试。' };
         element('failure-message').textContent = (post.failure_reason && reasons[post.failure_reason]) || '未知错误，请向开发者反馈。';
     }

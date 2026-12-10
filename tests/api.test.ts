@@ -1316,26 +1316,26 @@ test('main floors and nested replies both prefer display names and fall back to 
     }
 });
 
-test('unavailable post failure survives reload and stays distinct from generic failures in public queries', async t => {
+test('deleted and hidden post failures survive reload and stay distinct from generic failures in public queries', async t => {
     const { create_app } = await import('../src/service/http');
     const root = await temp_directory(t, 'tieba-unavailable-');
     let requests = 0;
-    const context: HttpClient = { get: async () => { throw new Error('Unexpected GET'); }, post: async () => {
+    const context: HttpClient = { get: async () => { throw new Error('Unexpected GET'); }, post: async (_url, { form }) => {
         requests++;
-        return { status: () => 200, text: async () => '{"error_code":4,"error_msg":"贴子可能已被删除"}',
+        const error_code = form?.kz === '9030578433' ? '350008' : 4;
+        return { status: () => 200, text: async () => JSON.stringify({ error_code, error_msg: '该贴已被删除，请浏览其他贴子' }),
             dispose: async () => undefined } as HttpResponse;
-    } } as HttpClient;
-    let queue = create_test_queue(root, async () => {
-        await create_api_request(context, 'https://tieba.baidu.com/p/1234', new RequestPacer(0), signal)('/c/f/pb/page_pc', { kz: '1234' });
+    } };
+    let queue = create_test_queue(root, async job => {
+        await create_api_request(context, job.url, new RequestPacer(0), signal)('/c/f/pb/page_pc', { kz: String(job.post_id) });
         throw new Error('Expected unavailable post');
     });
     await queue.initialize();
-    const job = await queue.submit('1234');
-    await wait_for_job(job);
+    const deleted = await queue.submit('1234');
+    const hidden = await queue.submit('9030578433');
+    await Promise.all([wait_for_job(deleted), wait_for_job(hidden)]);
     await queue.close();
-    assert.equal(job.status, 'failed');
-    assert.equal(job.failure_reason, 'post_unavailable');
-    assert.equal(requests, 1);
+    assert.equal(requests, 2);
     let advance: ((value: Progress) => Promise<void>) | undefined;
     let release_other!: () => void, release_retry!: () => void;
     const hold_other = new Promise<void>(resolve => { release_other = resolve; });
@@ -1355,12 +1355,17 @@ test('unavailable post failure survives reload and stays distinct from generic f
     try {
         const origin = `http://127.0.0.1:${address.port}/api/v1`;
         const post = async (id: number): Promise<PostBackups> => (await fetch(origin + '/posts/' + id)).json();
-        const previous = await post(1234);
-        assert.equal(previous.last_attempt_failed, true);
-        assert.equal(previous.failure_reason, 'post_unavailable');
-        assert.equal(previous.active_job, undefined);
-        assert.deepEqual(previous.backups, []);
-        assert(!JSON.stringify(previous).includes('error_code'));
+        for (const [job, reason] of [[deleted, 'post_deleted'], [hidden, 'post_hidden']] as const) {
+            const previous = await post(job.post_id);
+            assert.equal(previous.last_attempt_failed, true);
+            assert.equal(previous.failure_reason, reason);
+            assert.equal(previous.active_job, undefined);
+            assert.deepEqual(previous.backups, []);
+            assert(!JSON.stringify(previous).includes('error_code'));
+            const failed = await (await fetch(origin + '/jobs/' + job.id)).json();
+            assert.equal(failed.status, 'failed');
+            assert.equal(failed.failure_reason, reason);
+        }
         const other = await queue.submit('5678');
         await wait_until(() => other.status === 'running', 'another post to occupy the worker');
         const submission = await fetch(origin + '/posts/1234/jobs', { method: 'POST' });

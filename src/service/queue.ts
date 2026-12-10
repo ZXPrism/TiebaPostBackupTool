@@ -239,8 +239,8 @@ export class JobQueue {
                 terminal = { ...job, ...result, archive, status: 'complete', progress: { stage: '备份完成' } };
             } catch (error) {
                 const reason = controller.signal.aborted ? controller.signal.reason : error;
-                const failure_reason = reason instanceof PostUnavailableError ? 'post_unavailable' : reason instanceof DiskSpaceError ? 'disk_space'
-                    : reason instanceof TrafficLimitError ? 'traffic_limit' : undefined;
+                const failure_reason = reason instanceof PostUnavailableError ? reason.failure_reason
+                    : reason instanceof DiskSpaceError ? 'disk_space' : reason instanceof TrafficLimitError ? 'traffic_limit' : undefined;
                 terminal = { ...job, status: 'failed', error: reason instanceof Error ? reason.message : String(reason),
                     failure_reason, progress: { stage: '备份失败' } };
                 await this.log('error', 'failed', error, job.id);

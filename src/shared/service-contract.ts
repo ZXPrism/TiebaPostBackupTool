@@ -10,7 +10,8 @@ export interface BackupSummary {
 }
 
 export type JobPhase = 'floors' | 'replies' | 'images' | 'packaging' | 'uploading';
-export type FailureReason = 'post_unavailable' | 'disk_space' | 'traffic_limit';
+export const failure_reasons = ['post_deleted', 'post_hidden', 'post_unavailable', 'disk_space', 'traffic_limit'] as const;
+export type FailureReason = typeof failure_reasons[number];
 
 export interface HealthStatus {
     status: 'ok';
