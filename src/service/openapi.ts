@@ -62,16 +62,16 @@ const param = (name: string, location: 'path' | 'query' | 'header', schema: Sche
 });
 const parameters = {
     post_id: param('post_id', 'path', post_id, 'Decimal integer from 1 to 9007199254740991, without leading zeros.'),
-    job_id: param('job_id', 'path', uuid, 'Canonical lowercase job UUID.'),
     backup_id: param('backup_id', 'path', uuid, 'UUID of a completed job.'),
+    AcceptEncoding: param('Accept-Encoding', 'header', string, 'Supported representations are gzip and identity.'),
 };
+const parameter_ref = (name: keyof typeof parameters) => ({ $ref: '#/components/parameters/' + name });
 const filters = [
     { ...param('status', 'query', { ...array({ type: 'string', enum: statuses }), minItems: 1 }, 'Comma-separated statuses. Empty segments are invalid.'), style: 'form', explode: false },
     { ...parameters.post_id, in: 'query' as const, required: false },
     param('limit', 'query', { type: 'integer', minimum: 1, maximum: 100, default: 50 }, 'Page size from 1 to 100, without leading zeros. Defaults to 50.'),
     param('cursor', 'query', cursor, 'Use next_cursor from the previous page with the same filters.'),
 ];
-const encoding = param('Accept-Encoding', 'header', string, 'Supported representations are gzip and identity.');
 interface ApiResponse {
     description: string;
     content?: Record<string, { schema: Schema; example?: unknown }>;
@@ -81,59 +81,82 @@ const header = (description: string, schema: Schema = string) => ({ description,
 const varies = { Vary: header('Accept-Encoding') };
 const location = { Location: header('URL of the target resource.') };
 const content = (schema: Schema, example?: unknown, media = 'application/json') => ({ [media]: { schema, example } });
+
+function problem_response(code: ErrorCode, ...others: ErrorCode[]): ApiResponse {
+    const [status, title] = problems[code];
+    const codes = [code, ...others];
+    const response: ApiResponse = {
+        description: codes.map(key => `${key} (${problems[key][1]})`).join('; '),
+        content: content(ref('ProblemDetails'), { type: 'urn:tieba-backup:error:' + code, status, title, code, detail: title }, 'application/problem+json'),
+    };
+    if (codes.includes('traffic_unavailable')) { response.headers = { 'Retry-After': header('Seconds until traffic monitoring can be retried.', count) }; }
+    return response;
+}
+
+const method_not_allowed = (allow: string): ApiResponse => ({ ...problem_response('method_not_allowed'), headers: { Allow: header(allow) } });
+const response_components = {
+    InternalError: problem_response('internal_error'),
+    ReadMethodNotAllowed: method_not_allowed('GET, HEAD'),
+    InvalidBackupId: problem_response('invalid_backup_id'),
+    NotFound: problem_response('not_found'),
+    NotAcceptable: { ...problem_response('not_acceptable'), headers: varies },
+    ArchiveUnavailable: problem_response('traffic_limit', 'traffic_unavailable', 'storage_unavailable'),
+};
+const response_ref = (name: keyof typeof response_components) => ({ $ref: '#/components/responses/' + name });
+type Reference = { $ref: string };
+export function resolve_component<T extends object>(entry: T | Reference, components: Record<string, T>): T {
+    if (!('$ref' in entry)) { return entry; }
+    return components[entry.$ref.slice(entry.$ref.lastIndexOf('/') + 1)];
+}
+type Responses = Record<string, ApiResponse | Reference>;
 interface Operation {
     operationId: string;
     summary: string;
-    responses: Record<string, ApiResponse>;
+    responses: Responses;
 }
-type PathItem = { parameters?: ReturnType<typeof param>[]; get?: Operation; head?: Operation; post?: Operation; options: Operation };
-function endpoint(id: string, summary: string, success: ApiResponse, errors: ErrorCode[] = [],
-    params: ReturnType<typeof param>[] = [], method: 'get' | 'post' = 'get', redirect?: ApiResponse): PathItem {
-    const responses: Record<string, ApiResponse> = { [method === 'post' ? 202 : 200]: success };
+type Parameter = ReturnType<typeof param> | Reference;
+type PathItem = { parameters?: Parameter[]; get?: Operation; head?: Operation; post?: Operation; options: Operation };
+function endpoint(id: string, summary: string, success: ApiResponse, errors: Responses = {},
+    params: Parameter[] = [], method: 'get' | 'post' = 'get', redirect?: ApiResponse): PathItem {
+    const responses: Responses = { [method === 'post' ? 202 : 200]: success, ...errors,
+        405: method === 'get' ? response_ref('ReadMethodNotAllowed') : method_not_allowed('POST'), 500: response_ref('InternalError') };
     if (redirect) { responses[302] = redirect; }
-    for (const code of [...errors, 'method_not_allowed', 'internal_error'] as const) {
-        const [status, title] = problems[code];
-        const existing = responses[status];
-        const problem = { type: 'urn:tieba-backup:error:' + code, status, title, code, detail: title };
-        const response = existing ?? { description: '', content: content(ref('ProblemDetails'), problem, 'application/problem+json') };
-        response.description += (existing ? '; ' : '') + code + ' (' + title + ')';
-        if (code === 'traffic_unavailable') { response.headers = { 'Retry-After': header('Seconds until traffic monitoring can be retried.', count) }; }
-        if (code === 'not_acceptable') { response.headers = varies; }
-        if (code === 'method_not_allowed') { response.headers = { Allow: header(method === 'get' ? 'GET, HEAD' : 'POST') }; }
-        responses[status] = response;
-    }
     const operation = { operationId: id, summary, responses };
     const item: PathItem = { parameters: params.length ? params : undefined,
         options: { operationId: id + 'Options', summary: 'CORS preflight', responses: { 204: { description: 'Public cross-origin access allowed.' } } } };
     if (method === 'post') { item.post = operation; }
     else {
         item.get = operation;
-        item.head = { ...operation, operationId: id + 'Head', responses: Object.fromEntries(Object.entries(responses)
-            .map(([status, data]) => [status, { description: data.description, headers: data.headers }])) };
+        item.head = { ...operation, operationId: id + 'Head', responses: Object.fromEntries(Object.entries(responses).map(([status, entry]) => {
+            const { description, headers } = resolve_component(entry, response_components);
+            return [status, { description, headers }];
+        })) };
     }
     return item;
 }
 
 export function create_openapi_spec(base_path: string) {
     const json = (schema: keyof typeof schemas, description: string, example?: unknown): ApiResponse => ({ description, content: content(ref(schema), example) });
-    const backup_errors: ErrorCode[] = ['invalid_backup_id', 'not_found'];
-    const gated_errors: ErrorCode[] = [...backup_errors, 'not_acceptable', 'traffic_limit', 'traffic_unavailable'];
-    const archive_errors: ErrorCode[] = [...gated_errors, 'storage_unavailable'];
-    const backup_id = [parameters.backup_id];
-    const gated = [...backup_id, encoding];
+    const backup_errors = { 400: response_ref('InvalidBackupId'), 404: response_ref('NotFound') };
+    const gated_errors = { ...backup_errors, 406: response_ref('NotAcceptable'), 503: problem_response('traffic_limit', 'traffic_unavailable') };
+    const archive_errors = { ...gated_errors, 503: response_ref('ArchiveUnavailable') };
+    const backup_id = [parameter_ref('backup_id')];
+    const gated = [...backup_id, parameter_ref('AcceptEncoding')];
     const paths: Record<string, PathItem> = {
         '/health': endpoint('health', 'Check service health and queue occupancy', json('HealthStatus', 'Service is running. Queue counts exclude terminal jobs.',
-            { status: 'ok', version: pkg.version, queue: { running: false, queued: 0, max_pending: 20 } }), ['service_unavailable']),
+            { status: 'ok', version: pkg.version, queue: { running: false, queued: 0, max_pending: 20 } }), { 503: problem_response('service_unavailable') }),
         '/openapi.json': endpoint('openapi', 'Read the OpenAPI 3.1.0 contract', { description: 'Deployment-specific OpenAPI document.', content: content({ type: 'object' }) }),
         '/docs': endpoint('docs', 'Browse the API documentation', { description: 'Self-contained HTML reference.', content: content(string, undefined, 'text/html') }),
         '/posts/{post_id}': endpoint('getPost', 'Find completed backups and the active job', json('PostBackups',
-            'Backups ordered by backup_date descending. last_attempt_failed is false while a job is active.'), ['invalid_post_id'], [parameters.post_id]),
+            'Backups ordered by backup_date descending. last_attempt_failed is false while a job is active.'), { 400: problem_response('invalid_post_id') }, [parameter_ref('post_id')]),
         '/posts/{post_id}/jobs': endpoint('submitJob', 'Submit an empty request to start or join a backup job',
             { ...json('Job', 'Poll the job at Location. While the queue is open, submissions for the same post reuse its active job.', example_job), headers: location },
-            ['invalid_post_id', 'unexpected_body', 'payload_too_large', 'service_unavailable', 'queue_full', 'disk_space', 'traffic_limit', 'traffic_unavailable'], [parameters.post_id], 'post'),
+            { 400: problem_response('invalid_post_id', 'unexpected_body'), 413: problem_response('payload_too_large'),
+                503: problem_response('service_unavailable', 'queue_full', 'disk_space', 'traffic_limit', 'traffic_unavailable') }, [parameter_ref('post_id')], 'post'),
         '/jobs': endpoint('listJobs', 'List jobs newest first, ordered by creation time and UUID', json('JobList', 'Use next_cursor for the next page.'),
-            ['invalid_post_id', 'invalid_status', 'invalid_limit', 'invalid_cursor'], filters),
-        '/jobs/{job_id}': endpoint('getJob', 'Poll a job by ID', json('Job', 'Current state of the job.', example_job), ['invalid_job_id', 'not_found'], [parameters.job_id]),
+            { 400: problem_response('invalid_post_id', 'invalid_status', 'invalid_limit', 'invalid_cursor') }, filters),
+        '/jobs/{job_id}': endpoint('getJob', 'Poll a job by ID', json('Job', 'Current state of the job.', example_job),
+            { 400: problem_response('invalid_job_id'), 404: response_ref('NotFound') }, [param('job_id', 'path', uuid, 'Canonical lowercase job UUID.')]),
         '/backups/{backup_id}': endpoint('getBackup', 'Read completed backup metadata', json('BackupDetail', 'Completed backup.'), backup_errors, backup_id),
         '/backups/{backup_id}/snapshot': endpoint('getSnapshot', 'Preview up to five main floors', json('Snapshot', 'Floor content contains HTML with archive-local image references.'), backup_errors, backup_id),
         '/backups/{backup_id}/post': endpoint('getExportedPost', 'Read the archived post as JSON',
@@ -146,5 +169,5 @@ export function create_openapi_spec(base_path: string) {
     };
     return { openapi: '3.1.0', info: { title: 'Tieba Post Backup Tool API', version: pkg.version,
         description: 'Public API with wildcard CORS. Submit a post ID with an empty POST, then poll Location until the job is complete or failed. Use a completed job’s backup ID to preview or download the result. Errors use RFC 9457 problem details. OPTIONS returns 204 throughout the API.' },
-        servers: [{ url: base_path + '/api/v1' }], paths, components: { schemas } };
+        servers: [{ url: base_path + '/api/v1' }], paths, components: { schemas, parameters, responses: response_components } };
 }

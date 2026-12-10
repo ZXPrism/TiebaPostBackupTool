@@ -6,7 +6,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import pkg from '../package.json' with { type: 'json' };
 import { create_app } from '../src/service/http';
-import { create_openapi_spec } from '../src/service/openapi';
+import { create_openapi_spec, resolve_component } from '../src/service/openapi';
 import { render_openapi_docs } from '../src/service/openapi-docs';
 import { DiskSpaceError, type JobQueue } from '../src/service/queue';
 import { create_snapshot } from '../src/service/snapshot';
@@ -88,8 +88,13 @@ test('checked-in OpenAPI matches the generator and the docs escape contract text
     assert.deepEqual(spec.servers, [{ url: '/api/v1' }]);
     const copy = structuredClone(spec);
     copy.info.title = '<script>"&\'</script>';
+    copy.components.responses.NotFound.description = 'Missing <backup>';
+    copy.components.parameters.backup_id.description = 'Select <backup>';
     const html = render_openapi_docs(copy);
     assert(html.includes('&lt;script&gt;&quot;&amp;&#39;&lt;/script&gt;'));
+    const backup_docs = html.split('<code>GET / HEAD /backups/{backup_id}</code>')[1].split('</section>')[0];
+    assert(backup_docs.includes('Missing &lt;backup&gt;'));
+    assert(backup_docs.includes('Select &lt;backup&gt;'));
     assert.doesNotMatch(html, /<script\b/i);
 });
 
@@ -154,7 +159,8 @@ test('public v1 routes, HTTP methods, headers and bodies agree with their OpenAP
             const body = await get.text();
             assert.equal(Number(get.headers.get('content-length')), Buffer.byteLength(body));
             assert.equal(get.headers.get('cache-control'), ['/openapi.json', '/docs'].includes(path) ? 'no-cache' : 'no-store');
-            for (const [media, representation] of Object.entries(item.get.responses[200].content ?? {})) {
+            const success = resolve_component(item.get.responses[200], spec.components.responses);
+            for (const [media, representation] of Object.entries(success.content ?? {})) {
                 assert.equal(get.headers.get('content-type')?.split(';')[0], media);
                 const ref = representation.schema.$ref;
                 if (typeof ref === 'string') { validate(ref.split('/').at(-1) as string, JSON.parse(body)); }
