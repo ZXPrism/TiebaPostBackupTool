@@ -46,6 +46,11 @@ function setup_theme(): void {
     });
 }
 
+function sync_manual_backup_label(): void {
+    const label = document.getElementById('manual-backup-label');
+    if (label) { label.textContent = start.textContent; }
+}
+
 function setup_manual(): void {
     const dialog = element<HTMLDialogElement>('manual-dialog');
     const pages = document.querySelectorAll<HTMLTemplateElement>('template.manual-page');
@@ -56,6 +61,7 @@ function setup_manual(): void {
         if (index < 0 || index >= pages.length) { return; }
         page = index;
         element('manual-body').replaceChildren(pages[page].content.cloneNode(true));
+        sync_manual_backup_label();
         element('manual-page').textContent = `${page + 1} / ${pages.length}`;
         prev.disabled = page === 0;
         next.disabled = page === pages.length - 1;
@@ -166,6 +172,7 @@ function display(post: PostBackups, completed = false): void {
     element('results-title').textContent = '贴子 ' + post.post_id;
     element<HTMLAnchorElement>('post-link').href = post.url;
     start.textContent = post.backups.length ? '新建备份' : '开始备份';
+    sync_manual_backup_label();
     if (post.active_job) { post_bar.hidden = false; }
     start.hidden = Boolean(post.active_job);
     start.disabled = starting;
