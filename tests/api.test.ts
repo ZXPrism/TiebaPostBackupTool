@@ -581,6 +581,16 @@ test('recorded search keywords retain only text and order in floors and nested r
         '<a href="https://tieba.baidu.com/" target="_blank">原有链接</a>');
 });
 
+test('type 27 reader items keep their inline text as displayed by legacy Tieba', () => {
+    // Opening floor of 9102506664.
+    const item = { type: 27, link_type: 6, text: '三国杀',
+        link: 'tiebaclient://swan/Lfi6Kbvh1amhBhGpSVNSCXgoqg7eEi6F/pages/reader/detail?bookid=4356498050' };
+    assert.equal(render_api_content([{ type: 0, text: '基于无名杀提供的平台，我打算以' }, item, { type: 0, text: '的方式，' }]),
+        '基于无名杀提供的平台，我打算以三国杀的方式，');
+    assert.equal(render_api_content([{ ...item, text: '<甲>&乙\n丙' }]), '&lt;甲&gt;&amp;乙<br>丙');
+    assert.throws(() => render_api_content([{ ...item, text: null }]), /content.text/);
+});
+
 test('recorded topic links retain hashtag text and the original destination', async () => {
     const { content } = JSON.parse(await readFile('tests/regression/api-topic-link.json', 'utf8'));
     const html = render_api_content(content);

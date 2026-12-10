@@ -172,6 +172,7 @@ export function render_api_content(value: unknown, note?: (message: string) => v
             case 10: return ''; // Voice messages are intentionally omitted; keep adjacent text.
             case 0:
             case 9:
+            case 27: // Legacy Tieba displays the app item's text inline.
             case 40: // Keep keyword text without Tieba's added search link or decoration.
                 return escape(text(item.text, 'content.text')).replace(/\r?\n/g, '<br>');
             case 1:
