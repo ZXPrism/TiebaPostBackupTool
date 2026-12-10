@@ -1,3 +1,5 @@
+import { hydrate_viewer, next_theme, prepare_viewer_post, render_viewer_shell } from '../../shared/viewer-core';
+import { open_tar_archive } from './tar-reader';
 import type { ActiveJob, ArchiveUrl, BackupSummary, HealthStatus, Job, JobList, PostBackups, ProblemDetails, QueuedJob, Snapshot } from '../../shared/service-contract';
 import { parse_post_input } from '../../shared/post-url';
 import { format_remaining_time, type ProgressCount } from '../../shared/progress';
@@ -39,8 +41,7 @@ function setup_theme(): void {
         apply(saved === 'light' || saved === 'dark' ? saved : 'auto');
     } catch { apply('auto'); }
     button.addEventListener('click', () => {
-        const current = document.documentElement.dataset.theme;
-        const next = current === 'auto' ? 'light' : current === 'light' ? 'dark' : 'auto';
+        const next = next_theme(document.documentElement.dataset.theme);
         apply(next);
         try { localStorage.setItem('tpbt.theme', next); } catch { /* Storage may be disabled. */ }
     });
@@ -53,20 +54,46 @@ function sync_manual_backup_label(): void {
 
 function setup_manual(): void {
     const dialog = element<HTMLDialogElement>('manual-dialog');
-    const pages = document.querySelectorAll<HTMLTemplateElement>('template.manual-page');
+    const body = element('manual-body');
+    const heading = element('manual-heading');
+    const back = element<HTMLButtonElement>('manual-back');
+    const footer = element('manual-foot');
+    let pages: HTMLTemplateElement[] = [];
     const prev = element<HTMLButtonElement>('manual-prev');
     const next = element<HTMLButtonElement>('manual-next');
     let page = 0;
     const show = (index: number) => {
         if (index < 0 || index >= pages.length) { return; }
         page = index;
-        element('manual-body').replaceChildren(pages[page].content.cloneNode(true));
+        body.replaceChildren(pages[page].content.cloneNode(true));
         sync_manual_backup_label();
         element('manual-page').textContent = `${page + 1} / ${pages.length}`;
         prev.disabled = page === 0;
         next.disabled = page === pages.length - 1;
     };
-    element('manual-open').addEventListener('click', () => { show(0); dialog.showModal(); });
+    function index() {
+        pages = [];
+        back.hidden = footer.hidden = true;
+        heading.textContent = '使用说明';
+        body.replaceChildren(element<HTMLTemplateElement>('manual-index').content.cloneNode(true));
+    }
+    body.addEventListener('click', event => {
+        const entry = event.target instanceof Element && event.target.closest<HTMLButtonElement>('button[data-article]');
+        if (!entry) { return; }
+        pages = Array.from(document.querySelectorAll<HTMLTemplateElement>('template.manual-page'))
+            .filter(template => template.dataset.article === entry.dataset.article);
+        heading.textContent = entry.querySelector('.manual-list-title')?.textContent ?? '';
+        back.hidden = false;
+        footer.hidden = pages.length <= 1;
+        show(0);
+        back.focus();
+    });
+    back.addEventListener('click', () => {
+        const article = pages[0]?.dataset.article;
+        index();
+        body.querySelector<HTMLButtonElement>(`[data-article="${article}"]`)?.focus();
+    });
+    element('manual-open').addEventListener('click', () => { index(); dialog.showModal(); });
     element('manual-close').addEventListener('click', () => dialog.close());
     prev.addEventListener('click', () => show(page - 1));
     next.addEventListener('click', () => show(page + 1));
@@ -76,7 +103,7 @@ function setup_manual(): void {
         if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) { dialog.close(); }
     });
     document.addEventListener('keydown', event => {
-        if (dialog.open && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (dialog.open && pages.length > 1 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
             event.preventDefault();
             show(page + (event.key === 'ArrowLeft' ? -1 : 1));
         }
@@ -168,7 +195,7 @@ function display(post: PostBackups, completed = false): void {
     const previous = selected;
     if (post.active_job?.id !== previous?.active_job?.id || post.active_job?.status !== 'queued') { position = undefined; }
     selected = post;
-    element('results').hidden = false;
+    element('results').hidden = !element('local-viewer-section').hidden;
     element('results-title').textContent = '贴子 ' + post.post_id;
     element<HTMLAnchorElement>('post-link').href = post.url;
     start.textContent = post.backups.length ? '新建备份' : '开始备份';
@@ -459,6 +486,114 @@ function render_backups(backups: BackupSummary[]): void {
     cards = next;
 }
 
+function setup_reader(): void {
+    const section = element('local-viewer-section');
+    const lookup_block = element('lookup-block');
+    const open = element<HTMLButtonElement>('viewer-open');
+    const picker = element<HTMLInputElement>('tar-input');
+    const overlay = element('drop-overlay');
+    const error_line = element('reader-error');
+    let unmount: (() => void) | undefined;
+    let opening: AbortController | undefined;
+    let was_centered = false;
+    let lookup_scroll = 0;
+
+    async function open_file(file: File) {
+        opening?.abort();
+        const controller = new AbortController();
+        opening = controller;
+        try {
+            const archive = await open_tar_archive(file, controller.signal);
+            controller.signal.throwIfAborted();
+            // Mount offscreen so a bad replacement cannot disturb the current reader.
+            const previous = element('viewer-mount');
+            const next = previous.cloneNode(false) as HTMLElement;
+            next.innerHTML = render_viewer_shell(archive.post);
+            let dispose: () => void;
+            try {
+                dispose = hydrate_viewer(next, prepare_viewer_post(archive.post), {
+                    resolve_image: archive.resolve_image, on_page_cleanup: archive.on_page_cleanup,
+                    on_theme_toggle: () => element('theme-toggle').click(),
+                });
+            } catch (error) {
+                archive.on_page_cleanup();
+                throw error;
+            }
+            if (section.hidden) {
+                was_centered = document.body.classList.contains('before-query');
+                lookup_scroll = window.scrollY;
+            }
+            unmount?.();
+            previous.replaceWith(next);
+            unmount = dispose;
+            element('reader-filename').textContent = file.name;
+            error_line.textContent = '';
+            section.hidden = false;
+            lookup_block.hidden = element('results').hidden = true;
+            document.body.classList.remove('before-query');
+            document.body.classList.add('viewer-active');
+            open.setAttribute('aria-pressed', 'true');
+            element('reader-close').focus({ preventScroll: true });
+            window.scrollTo(0, 0);
+        } catch (error) {
+            if (controller.signal.aborted) { return; }
+            const text = error instanceof Error ? error.message : '无法打开备份文件。';
+            if (section.hidden) { notify(text, 'error'); }
+            else { error_line.textContent = text; }
+        } finally {
+            if (opening === controller) { opening = undefined; }
+        }
+    }
+
+    element('reader-close').addEventListener('click', () => {
+        opening?.abort();
+        unmount?.();
+        unmount = undefined;
+        section.hidden = true;
+        lookup_block.hidden = false;
+        element('results').hidden = !selected;
+        document.body.classList.remove('viewer-active');
+        document.body.classList.toggle('before-query', was_centered && !selected);
+        open.setAttribute('aria-pressed', 'false');
+        open.focus({ preventScroll: true });
+        window.scrollTo(0, lookup_scroll);
+    });
+    function choose() { picker.value = ''; picker.click(); }
+    open.addEventListener('click', choose);
+    element('reader-switch').addEventListener('click', choose);
+    picker.addEventListener('change', () => {
+        const file = picker.files?.[0];
+        picker.value = '';
+        if (file) { void open_file(file); }
+    });
+    let drag_depth = 0;
+    window.addEventListener('dragenter', event => {
+        if (!event.dataTransfer?.types.includes('Files')) { return; }
+        event.preventDefault();
+        drag_depth++;
+        overlay.hidden = false;
+    });
+    window.addEventListener('dragover', event => {
+        if (event.dataTransfer?.types.includes('Files')) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'copy';
+        }
+    });
+    window.addEventListener('dragleave', () => {
+        drag_depth = Math.max(0, drag_depth - 1);
+        if (!drag_depth) { overlay.hidden = true; }
+    });
+    window.addEventListener('drop', event => {
+        drag_depth = 0;
+        overlay.hidden = true;
+        if (!event.dataTransfer?.types.includes('Files')) { return; }
+        event.preventDefault();
+        const file = event.dataTransfer.files[0];
+        if (file) { void open_file(file); }
+    });
+}
+
 setup_theme();
 setup_manual();
+setup_reader();
 void refresh_health();

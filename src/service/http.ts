@@ -133,13 +133,14 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
             '/': ['src/service/web/index.html', 'text/html; charset=utf-8'],
             '/app.js': ['dist/service/web/app.js', 'text/javascript; charset=utf-8'],
             '/style.css': ['src/service/web/style.css', 'text/css; charset=utf-8'],
+            '/viewer.css': ['src/shared/viewer.css', 'text/css; charset=utf-8'],
         };
         const asset = assets[path];
         if (!asset || (request.method !== 'GET' && request.method !== 'HEAD')) { throw new HttpProblem('not_found', '页面不存在'); }
         const file = join(project_dir, asset[0]);
         const content = request.method === 'GET' ? await readFile(file) : undefined;
         response.setHeader('Content-Length', content?.byteLength ?? (await stat(file)).size);
-        response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+        response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'");
         response.setHeader('Content-Type', asset[1]);
         response.end(content);
     }

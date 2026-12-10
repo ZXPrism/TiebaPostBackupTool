@@ -1,6 +1,6 @@
 import type { Comment, Floor, Post } from './types';
 import type { CollectionProgress, Progress } from './progress';
-import { decode_html, reply_prefix } from './html';
+import { decode_html, escape_html as escape, reply_prefix } from './html';
 
 export type ApiPath = '/c/f/pb/page_pc' | '/c/f/pb/nestedFloor' | '/c/f/pb/floor';
 export type ApiRequest = (path: ApiPath, parameters: Record<string, string>) => Promise<unknown>;
@@ -70,7 +70,6 @@ function at_reply<T>(raw: RecordValue, floor: RecordValue, parse: () => T): T {
     catch (error) { throw content_error(error, floor.floor, floor.id, raw.id ?? '未知'); }
 }
 
-const escape = (value: string): string => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] || char);
 function http_url(value: unknown, field: string): URL {
     const address = text(value, field);
     const url = new URL(address.startsWith('//') ? 'https:' + address : address);

@@ -6,3 +6,5 @@ export function decode_html(value: string): string {
 }
 
 export const reply_prefix = /^回复\s*<a\b[^>]*?\shref="([^"]+)"[^>]*>([^<]+)<\/a>\s*:/;
+
+export const escape_html = (value: string): string => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] || char);

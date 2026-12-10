@@ -281,7 +281,7 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
                     assert.equal((await fetch(origin + path)).status, 404);
                 }
             }
-            for (const asset of ['/', '/app.js', '/style.css']) {
+            for (const asset of ['/', '/app.js', '/style.css', '/viewer.css']) {
                 const get = await fetch(base + asset);
                 const head = await fetch(base + asset, { method: 'HEAD' });
                 assert.equal(get.status, 200);
@@ -295,6 +295,10 @@ test('configured base paths cover redirects, assets, queries, submissions, snaps
                 if (asset === '/') {
                     assert(body.includes('src="./app.js"'));
                     assert(body.includes('href="./style.css"'));
+                    assert(body.includes('href="./viewer.css"'));
+                    assert.match(get.headers.get('content-security-policy') ?? '', /img-src 'self' data: blob:;/);
+                } else if (asset === '/viewer.css') {
+                    assert.equal(get.headers.get('content-type'), 'text/css; charset=utf-8');
                 }
             }
             assert.equal((await fetch(base + '/missing.css', { method: 'HEAD' })).status, 404);

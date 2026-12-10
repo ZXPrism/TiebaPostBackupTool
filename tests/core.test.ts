@@ -1,6 +1,7 @@
 import { create_test_queue, temp_directory, test_backup, wait_for_job, wait_until } from './helpers';
 import { create_viewer_html } from '../src/shared/viewer';
 import { write_tar } from '../src/service/archive';
+import { index_tar_file, open_tar_archive } from '../src/service/web/tar-reader';
 import { save_image, save_images } from '../src/service/images';
 import { config } from '../src/service/config';
 import { test } from 'node:test';
@@ -633,4 +634,86 @@ test('viewer owner filter identifies accounts across display names and URL times
         { index: 1, comment: guest }, { index: 2, comment: guest }, { index: 3, comment: comment(guest.author) },
     ] }).owner_floor_indexes, [1]);
     assert.deepEqual(data({ ...post, floor_list: [] }).owner_floor_indexes, []);
+});
+
+test('local TAR preview reads only headers and post.json, and releases exact image slices by page', async t => {
+    const root = await temp_directory(t, 'tieba-reader-');
+    const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+    await writeFile(join(root, 'pic.png'), image);
+    const path = join(root, 'backup.tar');
+    const post = { title: '旧备份', id: 42, floor_list: [{ comment: {} }] };
+    await write_tar(path, { './post.json': JSON.stringify(post), 'viewer.html': 'unused'.repeat(512),
+        'images/pic.png': { path: join(root, 'pic.png'), size: image.length }, 'images/../x.png': 'unsafe' });
+    const slices: [number | undefined, number | undefined][] = [];
+    class RecordingFile extends File {
+        override slice(start?: number, end?: number, type?: string) {
+            slices.push([start, end]);
+            return super.slice(start, end, type);
+        }
+        override arrayBuffer(): Promise<ArrayBuffer> { throw new Error('Reading the entire archive'); }
+    }
+    const file = new RecordingFile([await readFile(path)], 'backup.tar');
+    const index = await index_tar_file(file);
+    assert(index.has('post.json') && index.has('images/pic.png'));
+    slices.length = 0;
+    const archive = await open_tar_archive(file);
+    const json = index.get('post.json');
+    assert(json);
+    assert.deepEqual(archive.post, post);
+    assert.deepEqual(slices.filter(([start, end]) => Number(end) - Number(start) !== 512), [[json.offset, json.offset + json.size]]);
+    assert.equal(archive.resolve_image('../x.png'), undefined);
+    assert.equal(archive.resolve_image('missing.png'), undefined);
+    const url = archive.resolve_image('pic.png');
+    assert(url);
+    const response = await fetch(url);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), image);
+    assert.equal(response.headers.get('content-type'), 'image/png');
+    assert.equal(archive.resolve_image('pic.png'), url);
+    archive.on_page_cleanup(new Set([url]));
+    assert.equal(archive.resolve_image('pic.png'), url);
+    archive.on_page_cleanup();
+    await assert.rejects(fetch(url));
+    assert.notEqual(archive.resolve_image('pic.png'), url);
+    archive.on_page_cleanup();
+});
+
+test('local TAR preview validates sizes, checksums, regular-file headers, and post data', async t => {
+    const root = await temp_directory(t, 'tieba-reader-invalid-');
+    const path = join(root, 'archive');
+    async function tar(files: Record<string, string>) {
+        await write_tar(path, files);
+        return readFile(path);
+    }
+    const post = { title: 'x', id: 1, floor_list: [] };
+    const bytes = await tar({ 'post.json': JSON.stringify(post) });
+    const file = (bytes: Uint8Array<ArrayBuffer> | string) => new File([bytes], 'backup.tar');
+    for (const input of ['PK', '\u001f\u008b', '{}', bytes.subarray(0, 513), bytes.subarray(0, 512)]) {
+        await assert.rejects(open_tar_archive(file(input)), /未压缩/);
+    }
+    const bad_checksum = Buffer.from(bytes);
+    bad_checksum[0]++;
+    await assert.rejects(index_tar_file(file(bad_checksum)), /校验失败/);
+    const bad_digits = Buffer.from(bytes);
+    bad_digits[153] = 56;
+    await assert.rejects(index_tar_file(file(bad_digits)), /八进制/);
+    function header(edit: (b: Buffer) => void) {
+        const copy = Buffer.from(bytes);
+        edit(copy);
+        copy.fill(32, 148, 156);
+        const sum = copy.subarray(0, 512).reduce((a, b) => a + b, 0);
+        copy.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+        return file(copy);
+    }
+    await assert.rejects(index_tar_file(header(b => b.write('00000000900\0', 124))), /八进制/);
+    await assert.rejects(index_tar_file(header(b => b.write('00000777777\0', 124))), /不完整/);
+    await assert.rejects(index_tar_file(file(bytes.subarray(0, 1024))), /结束标记/);
+    await assert.rejects(open_tar_archive(header(b => { b[156] = 50; })), /缺少 post.json/);
+    const prefixed = await index_tar_file(header(b => { b.write('images\0', 345); }));
+    assert(prefixed.has('images/post.json') && !prefixed.has('post.json'));
+    await assert.rejects(open_tar_archive(file(await tar({ 'viewer.html': '' }))), /缺少 post.json/);
+    await assert.rejects(open_tar_archive(file(await tar({ 'post.json': '[' }))), /JSON/);
+    for (const invalid of [{ ...post, id: 0 }, { ...post, id: 1.5 }, { ...post, title: 1 }, { ...post, floor_list: null },
+        { ...post, floor_list: [{ comment: [] }] }, { ...post, floor_list: [{ comment: {}, sub_comment_list: [null] }] }]) {
+        await assert.rejects(open_tar_archive(file(await tar({ 'post.json': JSON.stringify(invalid) }))), /数据格式/);
+    }
 });

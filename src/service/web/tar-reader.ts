@@ -1,0 +1,103 @@
+import { safe_image_name, type ViewerPost } from '../../shared/viewer-core';
+
+interface Entry { offset: number; size: number }
+const block_size = 512;
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+function octal(bytes: Uint8Array, allow_empty: boolean) {
+    const value = decoder.decode(bytes).replace(/^ +|[\0 ]+$/g, '');
+    if (!value && allow_empty) { return 0; }
+    if (!/^[0-7]+$/.test(value)) { throw new Error('TAR 文件头的八进制数值无效。'); }
+    return parseInt(value, 8);
+}
+
+function field(bytes: Uint8Array) {
+    const end = bytes.indexOf(0);
+    return decoder.decode(end < 0 ? bytes : bytes.subarray(0, end));
+}
+
+export async function index_tar_file(file: File, signal?: AbortSignal): Promise<Map<string, Entry>> {
+    if (file.size < 2 * block_size || file.size % block_size !== 0) {
+        throw new Error('请选择工具下载的未压缩 .tar 备份文件。');
+    }
+    const entries = new Map<string, Entry>();
+    let offset = 0;
+    while (offset < file.size) {
+        signal?.throwIfAborted();
+        const header = new Uint8Array(await file.slice(offset, offset + block_size).arrayBuffer());
+        if (header.every(b => b === 0)) { return entries; }
+        const checksum = octal(header.subarray(148, 156), false);
+        header.fill(32, 148, 156);
+        if (checksum !== header.reduce((sum, byte) => sum + byte, 0)) { throw new Error('TAR 文件头校验失败。'); }
+        const size = octal(header.subarray(124, 136), true);
+        const data_offset = offset + block_size;
+        offset = data_offset + Math.ceil(size / block_size) * block_size;
+        if (offset > file.size) { throw new Error('TAR 文件内容不完整。'); }
+        if (header[156] !== 0 && header[156] !== 48) { continue; }
+        const prefix = field(header.subarray(345, 500));
+        const name = field(header.subarray(0, 100));
+        const path = (prefix ? prefix + '/' + name : name).replace(/^\.\//, '');
+        if (path === 'post.json' || (path.startsWith('images/') && safe_image_name(path.slice(7)))) {
+            if (entries.has(path)) { throw new Error('TAR 包含重复的备份文件。'); }
+            entries.set(path, { offset: data_offset, size });
+        }
+    }
+    throw new Error('缺少 TAR 结束标记。');
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function valid_comment(value: unknown) {
+    return record(value) && ['author', 'date', 'content', 'avatar_url', 'homepage_url', 'reply_to_author', 'reply_to_homepage_url', 'ip_location']
+        .every(key => value[key] === undefined || typeof value[key] === 'string')
+        && (value.is_guest === undefined || typeof value.is_guest === 'boolean');
+}
+
+function valid_post(value: unknown): value is ViewerPost {
+    return record(value) && typeof value.title === 'string' && typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
+        && ['tieba_name', 'tieba_url', 'backup_date'].every(key => value[key] === undefined || typeof value[key] === 'string')
+        && (value.comment_cnt === undefined || Number.isSafeInteger(value.comment_cnt))
+        && Array.isArray(value.floor_list) && value.floor_list.every(floor => record(floor)
+            && (floor.index === undefined || Number.isSafeInteger(floor.index)) && valid_comment(floor.comment)
+            && (floor.sub_comment_list === undefined || (Array.isArray(floor.sub_comment_list) && floor.sub_comment_list.every(valid_comment))));
+}
+
+const mime_types: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+    webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif' };
+
+export async function open_tar_archive(file: File, signal?: AbortSignal) {
+    const entries = await index_tar_file(file, signal);
+    const entry = entries.get('post.json');
+    if (!entry) { throw new Error('备份文件中缺少 post.json。'); }
+    signal?.throwIfAborted();
+    const json = await file.slice(entry.offset, entry.offset + entry.size).text();
+    signal?.throwIfAborted();
+    let post: unknown;
+    try { post = JSON.parse(json); }
+    catch { throw new Error('备份文件中的 post.json 不是有效的 JSON。'); }
+    if (!valid_post(post)) { throw new Error('备份文件中的贴子数据格式无效。'); }
+    const urls = new Map<string, string>();
+    return {
+        post,
+        resolve_image(name: string) {
+            const image = entries.get('images/' + name);
+            if (!image) { return; }
+            const cached = urls.get(name);
+            if (cached) { return cached; }
+            const ext = name.split('.').pop()?.toLowerCase() ?? '';
+            const blob = file.slice(image.offset, image.offset + image.size, Object.hasOwn(mime_types, ext) ? mime_types[ext] : 'application/octet-stream');
+            const url = URL.createObjectURL(blob);
+            urls.set(name, url);
+            return url;
+        },
+        on_page_cleanup(retained?: ReadonlySet<string>) {
+            for (const [name, url] of urls) {
+                if (retained?.has(url)) { continue; }
+                URL.revokeObjectURL(url);
+                urls.delete(name);
+            }
+        },
+    };
+}
