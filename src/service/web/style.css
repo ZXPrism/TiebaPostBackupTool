@@ -755,6 +755,18 @@ input:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visibl
     .backup-actions .btn { flex: 1; }
 }
 
+.reader-preparation {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: min(800px, calc(100% - 32px));
+    visibility: hidden;
+    pointer-events: none;
+}
+@media (max-width: 940px) {
+    .reader-preparation { width: min(800px, calc(100% - 56px)); }
+}
+
 .reader-bar {
     display: flex;
     justify-content: space-between;

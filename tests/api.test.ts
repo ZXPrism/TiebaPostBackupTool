@@ -876,7 +876,8 @@ test('empty floor and reply avatars share a white archive image, while an empty 
     assert.equal(avatars.length, 2, 'Floor and reply portrait URLs both point to the same file');
     assert.match(files.get('images/' + placeholder)?.toString() ?? '', /<rect width="1" height="1" fill="#fff"/);
     assert.equal(files.get('images/' + post.image_map[body_image.src])?.toString(), 'body image');
-    assert.equal([...files.keys()].filter(name => name.startsWith('images/')).length, 2);
+    assert.deepEqual([...files.keys()].filter(name => name.startsWith('images/')),
+        ['images/' + placeholder, 'images/' + post.image_map[body_image.src]]);
 
     body_image.src = avatars[0][0];
     const shared = await temp_directory(t, 'tieba-empty-body-');

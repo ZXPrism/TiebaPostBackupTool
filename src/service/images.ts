@@ -81,6 +81,8 @@ export async function save_images(post: Post, directory: string,
         if (offset + batch.length < entries.length) { await delay(config.image_batch_delay_ms, undefined, { signal }); }
     }
     signal.throwIfAborted();
-    remap_image_names(post, aliases);
-    return files;
+    const reading_order = remap_image_names(post, aliases);
+    // TAR uses this order. Keep any saved files without a visible reference at the end.
+    for (const name of Object.keys(files)) { reading_order.add(name); }
+    return Object.fromEntries(Array.from(reading_order, name => [name, files[name]]));
 }

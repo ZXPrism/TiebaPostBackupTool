@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Tieba Post Backup Tool API",
-    "version": "3.1.0-dev.14",
+    "version": "3.1.0-dev.15",
     "description": "Public API with wildcard CORS. Submit a post ID with an empty POST, then poll Location until the job is complete or failed. Use a completed job’s backup ID to preview or download the result. Errors use RFC 9457 problem details. OPTIONS returns 204 throughout the API."
   },
   "servers": [
@@ -34,7 +34,7 @@
                 },
                 "example": {
                   "status": "ok",
-                  "version": "3.1.0-dev.14",
+                  "version": "3.1.0-dev.15",
                   "queue": {
                     "running": false,
                     "queued": 0,

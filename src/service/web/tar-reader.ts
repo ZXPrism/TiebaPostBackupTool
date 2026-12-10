@@ -16,16 +16,30 @@ function field(bytes: Uint8Array) {
     return decoder.decode(end < 0 ? bytes : bytes.subarray(0, end));
 }
 
-export async function index_tar_file(file: File, signal?: AbortSignal): Promise<Map<string, Entry>> {
+async function* tar_entries(file: File, entries: Map<string, Entry>, signal?: AbortSignal) {
     if (file.size < 2 * block_size || file.size % block_size !== 0) {
         throw new Error('请选择工具下载的未压缩 .tar 备份文件。');
     }
-    const entries = new Map<string, Entry>();
     let offset = 0;
+    let window_start = 0;
+    let window = new Uint8Array(0);
+    // Read just the first header for post.json. Afterwards, nearby headers share one
+    // file read; large payloads are skipped and the buffer stays bounded.
+    let read_size = block_size;
     while (offset < file.size) {
         signal?.throwIfAborted();
-        const header = new Uint8Array(await file.slice(offset, offset + block_size).arrayBuffer());
-        if (header.every(b => b === 0)) { return entries; }
+        if (offset + block_size > window_start + window.length) {
+            window_start = offset;
+            window = new Uint8Array(await file.slice(offset, offset + read_size).arrayBuffer());
+            signal?.throwIfAborted();
+            // Get the opening images in a small read, then amortize high file-provider
+            // latency over larger windows as indexing moves down the thread.
+            read_size = offset === 0 ? 256 * 1024 : Math.min(read_size * 4, 4 * 1024 * 1024);
+        }
+        const start = offset - window_start;
+        const header = window.subarray(start, start + block_size);
+        if (header.length !== block_size) { throw new Error('TAR 文件内容不完整。'); }
+        if (header.every(b => b === 0)) { return; }
         const checksum = octal(header.subarray(148, 156), false);
         header.fill(32, 148, 156);
         if (checksum !== header.reduce((sum, byte) => sum + byte, 0)) { throw new Error('TAR 文件头校验失败。'); }
@@ -40,6 +54,7 @@ export async function index_tar_file(file: File, signal?: AbortSignal): Promise<
         if (path === 'post.json' || (path.startsWith('images/') && safe_image_name(path.slice(7)))) {
             if (entries.has(path)) { throw new Error('TAR 包含重复的备份文件。'); }
             entries.set(path, { offset: data_offset, size });
+            yield path;
         }
     }
     throw new Error('缺少 TAR 结束标记。');
@@ -66,11 +81,18 @@ function valid_post(value: unknown): value is ViewerPost {
 
 const mime_types: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
     webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif' };
+// The writer reserves empty-avatar.svg for a solid white pixel.
+const white_avatar_url = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="white"/></svg>');
 
 export async function open_tar_archive(file: File, signal?: AbortSignal) {
-    const entries = await index_tar_file(file, signal);
-    const entry = entries.get('post.json');
-    if (!entry) { throw new Error('备份文件中缺少 post.json。'); }
+    const entries = new Map<string, Entry>();
+    const headers = tar_entries(file, entries, signal);
+    let entry: Entry | undefined;
+    while (!entry) {
+        if ((await headers.next()).done) { throw new Error('备份文件中缺少 post.json。'); }
+        entry = entries.get('post.json');
+    }
     signal?.throwIfAborted();
     const json = await file.slice(entry.offset, entry.offset + entry.size).text();
     signal?.throwIfAborted();
@@ -81,9 +103,13 @@ export async function open_tar_archive(file: File, signal?: AbortSignal) {
     const urls = new Map<string, string>();
     return {
         post,
+        async index_images(found: (name: string) => void) {
+            for await (const path of headers) { found(path.slice('images/'.length)); }
+        },
         resolve_image(name: string) {
             const image = entries.get('images/' + name);
             if (!image) { return; }
+            if (name === 'empty-avatar.svg') { return white_avatar_url; }
             const cached = urls.get(name);
             if (cached) { return cached; }
             const ext = name.split('.').pop()?.toLowerCase() ?? '';

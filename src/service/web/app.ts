@@ -1,4 +1,5 @@
-import { hydrate_viewer, next_theme, prepare_viewer_post, render_viewer_shell } from '../../shared/viewer-core';
+import { next_theme } from '../../shared/viewer-core';
+import { prepare_archive } from './archive-viewer';
 import { open_tar_archive } from './tar-reader';
 import type { ActiveJob, ArchiveUrl, BackupSummary, HealthStatus, Job, JobList, PostBackups, ProblemDetails, QueuedJob, Snapshot } from '../../shared/service-contract';
 import { parse_post_input } from '../../shared/post-url';
@@ -493,10 +494,56 @@ function setup_reader(): void {
     const picker = element<HTMLInputElement>('tar-input');
     const overlay = element('drop-overlay');
     const error_line = element('reader-error');
-    let unmount: (() => void) | undefined;
+    const mount = element('viewer-mount');
+    type Reader = Awaited<ReturnType<typeof prepare_archive>> & { filename: string; controller: AbortController; scroll: number };
+    // Keep prior readers only while a replacement is being validated.
+    const readers: Reader[] = [];
     let opening: AbortController | undefined;
     let was_centered = false;
     let lookup_scroll = 0;
+
+    function display_reader(next: Reader | undefined, scroll: number) {
+        mount.replaceChildren(...(next ? [next.root] : []));
+        element('reader-filename').textContent = next?.filename ?? '';
+        error_line.textContent = '';
+        section.hidden = !next;
+        lookup_block.hidden = Boolean(next);
+        element('results').hidden = Boolean(next) || !selected;
+        document.body.classList.toggle('before-query', !next && was_centered && !selected);
+        document.body.classList.toggle('viewer-active', Boolean(next));
+        open.setAttribute('aria-pressed', String(Boolean(next)));
+        (next ? element('reader-close') : open).focus({ preventScroll: true });
+        window.scrollTo(0, scroll);
+    }
+
+    function report(error: unknown) {
+        const text = error instanceof Error ? error.message : '无法打开备份文件。';
+        if (section.hidden) { notify(text, 'error'); }
+        else { error_line.textContent = text; }
+    }
+
+    function discard(old: Reader[]) {
+        for (const view of old) {
+            view.controller.abort();
+            view.dispose();
+        }
+    }
+
+    async function index_reader(next: Reader) {
+        try { await next.complete; }
+        catch (error) {
+            if (next.controller.signal.aborted) { return; }
+            const visible = readers.at(-1) === next;
+            discard(readers.splice(readers.indexOf(next), 1));
+            if (visible) {
+                const previous = readers.at(-1);
+                display_reader(previous, previous?.scroll ?? lookup_scroll);
+                report(error);
+            }
+            return;
+        }
+        if (!next.controller.signal.aborted) { discard(readers.splice(0, readers.indexOf(next))); }
+    }
 
     async function open_file(file: File) {
         opening?.abort();
@@ -505,41 +552,20 @@ function setup_reader(): void {
         try {
             const archive = await open_tar_archive(file, controller.signal);
             controller.signal.throwIfAborted();
-            // Mount offscreen so a bad replacement cannot disturb the current reader.
-            const previous = element('viewer-mount');
-            const next = previous.cloneNode(false) as HTMLElement;
-            next.innerHTML = render_viewer_shell(archive.post);
-            let dispose: () => void;
-            try {
-                dispose = hydrate_viewer(next, prepare_viewer_post(archive.post), {
-                    resolve_image: archive.resolve_image, on_page_cleanup: archive.on_page_cleanup,
-                    on_theme_toggle: () => element('theme-toggle').click(),
-                });
-            } catch (error) {
-                archive.on_page_cleanup();
-                throw error;
-            }
-            if (section.hidden) {
+            const view = await prepare_archive(archive, () => element('theme-toggle').click(), controller.signal);
+            if (controller.signal.aborted) { view.dispose(); return; }
+            const next: Reader = { ...view, filename: file.name, controller, scroll: 0 };
+            const current = readers.at(-1);
+            if (current) { current.scroll = window.scrollY; }
+            else {
                 was_centered = document.body.classList.contains('before-query');
                 lookup_scroll = window.scrollY;
             }
-            unmount?.();
-            previous.replaceWith(next);
-            unmount = dispose;
-            element('reader-filename').textContent = file.name;
-            error_line.textContent = '';
-            section.hidden = false;
-            lookup_block.hidden = element('results').hidden = true;
-            document.body.classList.remove('before-query');
-            document.body.classList.add('viewer-active');
-            open.setAttribute('aria-pressed', 'true');
-            element('reader-close').focus({ preventScroll: true });
-            window.scrollTo(0, 0);
+            readers.push(next);
+            display_reader(next, 0);
+            void index_reader(next);
         } catch (error) {
-            if (controller.signal.aborted) { return; }
-            const text = error instanceof Error ? error.message : '无法打开备份文件。';
-            if (section.hidden) { notify(text, 'error'); }
-            else { error_line.textContent = text; }
+            if (!controller.signal.aborted) { report(error); }
         } finally {
             if (opening === controller) { opening = undefined; }
         }
@@ -547,16 +573,8 @@ function setup_reader(): void {
 
     element('reader-close').addEventListener('click', () => {
         opening?.abort();
-        unmount?.();
-        unmount = undefined;
-        section.hidden = true;
-        lookup_block.hidden = false;
-        element('results').hidden = !selected;
-        document.body.classList.remove('viewer-active');
-        document.body.classList.toggle('before-query', was_centered && !selected);
-        open.setAttribute('aria-pressed', 'false');
-        open.focus({ preventScroll: true });
-        window.scrollTo(0, lookup_scroll);
+        discard(readers.splice(0));
+        display_reader(undefined, lookup_scroll);
     });
     function choose() { picker.value = ''; picker.click(); }
     open.addEventListener('click', choose);

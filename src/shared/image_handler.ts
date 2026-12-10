@@ -91,23 +91,29 @@ export class ImageHandler {
 
 }
 
-/** Apply deduplication only after every image has been saved successfully. */
-export function remap_image_names(post: Post, aliases: ReadonlyMap<string, string>): void {
+/** Remap downloaded images and record their final filenames in first-use order. */
+export function remap_image_names(post: Post, aliases: ReadonlyMap<string, string>): Set<string> {
+    const reading_order = new Set<string>();
     const image_map = post.image_map || {};
     for (const [url, name] of Object.entries(image_map)) {
         image_map[url] = aliases.get(name) || name;
     }
     for (const floor of post.floor_list) {
         for (const comment of [floor.comment, ...(floor.sub_comment_list || [])]) {
-            if (comment.avatar_url && aliases.has(comment.avatar_url)) {
-                comment.avatar_url = aliases.get(comment.avatar_url);
+            const avatar = comment.avatar_url && aliases.get(comment.avatar_url);
+            if (avatar) {
+                comment.avatar_url = avatar;
+                reading_order.add(avatar);
             }
             comment.content = comment.content.replace(/<img\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi, tag =>
                 tag.replace(/(\s+)([\w:-]+)(\s*=\s*)(["'])(.*?)\4/g, (attribute, space, name, equals, quote, value: string) => {
                     if (name.toLowerCase() !== 'src' || !value.startsWith('./images/')) { return attribute; }
                     const target = aliases.get(value.slice('./images/'.length));
-                    return target ? `${space}${name}${equals}${quote}./images/${target}${quote}` : attribute;
+                    if (!target) { return attribute; }
+                    reading_order.add(target);
+                    return `${space}${name}${equals}${quote}./images/${target}${quote}`;
                 }));
         }
     }
+    return reading_order;
 }

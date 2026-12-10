@@ -2,7 +2,7 @@ import { hydrate_viewer, next_theme, type prepare_viewer_post } from './viewer-c
 
 function mount(container: HTMLElement, post: ReturnType<typeof prepare_viewer_post>) {
     hydrate_viewer(container, post, {
-        resolve_image: name => './images/' + name,
+        bind_image: (image, name) => { image.src = './images/' + name; },
         on_theme_toggle: () => { document.documentElement.dataset.theme = next_theme(document.documentElement.dataset.theme); },
     });
 }

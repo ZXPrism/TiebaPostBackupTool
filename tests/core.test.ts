@@ -1,7 +1,7 @@
 import { create_test_queue, temp_directory, test_backup, wait_for_job, wait_until } from './helpers';
 import { create_viewer_html } from '../src/shared/viewer';
 import { write_tar } from '../src/service/archive';
-import { index_tar_file, open_tar_archive } from '../src/service/web/tar-reader';
+import { open_tar_archive } from '../src/service/web/tar-reader';
 import { save_image, save_images } from '../src/service/images';
 import { config } from '../src/service/config';
 import { test } from 'node:test';
@@ -293,13 +293,14 @@ test('image content deduplication preserves references, source URLs and determin
         'https://tiebapic.baidu.com/first.png': 'image_1.png',
         'https://tiebapic.baidu.com/alias.jpg': 'image_2.jpg',
         'https://tiebapic.baidu.com/different.png': 'image_3.png',
+        'https://tiebapic.baidu.com/body.png': 'image_4.png',
     }, floor_list: [{ index: 1, comment: {
         author: '甲', date: '2026-10-14', avatar_url: 'image_2.jpg',
-        content: `image_2.jpg src="./images/image_2.jpg" <img alt="src='./images/image_2.jpg'" SRC = './images/image_2.jpg'>`,
+        content: `image_2.jpg src="./images/image_2.jpg" <img alt="src='./images/image_2.jpg'" SRC = './images/image_2.jpg'><img src="./images/image_4.png">`,
     }, sub_comment_list: [{ author: '乙', date: '2026-10-14', avatar_url: 'image_3.png', content: '<img src="./images/image_2.jpg"><img src="./images/image_3.png">' }] }] };
     assert(post.image_map);
     const original_urls = Object.keys(post.image_map);
-    const data: Record<string, string> = { 'image_3.png': 'different', 'image_2.jpg': 'identical', 'image_1.png': 'identical' };
+    const data: Record<string, string> = { 'image_4.png': 'body', 'image_3.png': 'different', 'image_2.jpg': 'identical', 'image_1.png': 'identical' };
     const signal = new AbortController().signal;
     const unique = await save_images(post, root, async (url, path) => {
         const name = post.image_map?.[url];
@@ -308,15 +309,15 @@ test('image content deduplication preserves references, source URLs and determin
         if (name === 'image_1.png') { await new Promise(resolve => setTimeout(resolve, 20)); }
         return save_image((async function* () { yield Buffer.from(data[name]); })(), path, signal);
     }, async () => undefined, signal);
-    assert.deepEqual(Object.keys(unique), ['image_1.png', 'image_3.png']);
+    assert.deepEqual(Object.keys(unique), ['image_1.png', 'image_4.png', 'image_3.png']);
     const first = unique['image_1.png'];
     assert(typeof first === 'object');
     assert.equal(await readFile(first.path, 'utf8'), 'identical');
-    assert.deepEqual((await readdir(root)).sort(), ['image_1.png', 'image_3.png']);
+    assert.deepEqual((await readdir(root)).sort(), ['image_1.png', 'image_3.png', 'image_4.png']);
     assert.deepEqual(Object.keys(post.image_map), original_urls);
     assert.equal(post.image_map[original_urls[1]], 'image_1.png');
     assert.equal(post.floor_list[0].comment.avatar_url, 'image_1.png');
-    assert.equal(post.floor_list[0].comment.content, `image_2.jpg src="./images/image_2.jpg" <img alt="src='./images/image_2.jpg'" SRC = './images/image_1.png'>`);
+    assert.equal(post.floor_list[0].comment.content, `image_2.jpg src="./images/image_2.jpg" <img alt="src='./images/image_2.jpg'" SRC = './images/image_1.png'><img src="./images/image_4.png">`);
     assert.equal(post.floor_list[0].sub_comment_list?.[0].content, '<img src="./images/image_1.png"><img src="./images/image_3.png">');
     assert.equal(post.floor_list[0].sub_comment_list?.[0].avatar_url, 'image_3.png');
 });
@@ -636,7 +637,7 @@ test('viewer owner filter identifies accounts across display names and URL times
     assert.deepEqual(data({ ...post, floor_list: [] }).owner_floor_indexes, []);
 });
 
-test('local TAR preview reads only headers and post.json, and releases exact image slices by page', async t => {
+test('local TAR preview returns the post before indexing images, batches nearby headers and releases exact image slices', async t => {
     const root = await temp_directory(t, 'tieba-reader-');
     const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
     await writeFile(join(root, 'pic.png'), image);
@@ -653,14 +654,17 @@ test('local TAR preview reads only headers and post.json, and releases exact ima
         override arrayBuffer(): Promise<ArrayBuffer> { throw new Error('Reading the entire archive'); }
     }
     const file = new RecordingFile([await readFile(path)], 'backup.tar');
-    const index = await index_tar_file(file);
-    assert(index.has('post.json') && index.has('images/pic.png'));
-    slices.length = 0;
     const archive = await open_tar_archive(file);
-    const json = index.get('post.json');
-    assert(json);
     assert.deepEqual(archive.post, post);
-    assert.deepEqual(slices.filter(([start, end]) => Number(end) - Number(start) !== 512), [[json.offset, json.offset + json.size]]);
+    assert.deepEqual(slices, [[0, 512], [512, 512 + Buffer.byteLength(JSON.stringify(post))]]);
+    assert.equal(archive.resolve_image('pic.png'), undefined);
+    const found: string[] = [];
+    await archive.index_images(name => {
+        found.push(name);
+        assert(archive.resolve_image(name), 'an image is usable as soon as its header is found');
+    });
+    assert.deepEqual(found, ['pic.png']);
+    assert.equal(slices.length, 4, 'one background read for the remaining headers and one slice for the image');
     assert.equal(archive.resolve_image('../x.png'), undefined);
     assert.equal(archive.resolve_image('missing.png'), undefined);
     const url = archive.resolve_image('pic.png');
@@ -677,6 +681,32 @@ test('local TAR preview reads only headers and post.json, and releases exact ima
     archive.on_page_cleanup();
 });
 
+test('local TAR preview resolves the same body image and shared white avatar in both archive orders', async t => {
+    const root = await temp_directory(t, 'tieba-reader-avatar-');
+    const path = join(root, 'backup.tar');
+    const name = 'empty-avatar.svg';
+    const comment = { avatar_url: name, content: '<img src="./images/body.png">' };
+    const post = { title: 'test', id: 1, floor_list: [{ comment, sub_comment_list: [comment] }] };
+    const body = { 'images/body.png': 'body bytes' };
+    const avatar = { ['images/' + name]: '<svg/>' };
+    for (const images of [{ ...body, ...avatar }, { ...avatar, ...body }]) {
+        await write_tar(path, { 'post.json': JSON.stringify(post), ...images });
+        const archive = await open_tar_archive(new File([await readFile(path)], 'backup.tar'));
+        assert.deepEqual(archive.post, post);
+        assert.equal(archive.resolve_image(name), undefined);
+        await archive.index_images(() => undefined);
+        const url = archive.resolve_image(name);
+        assert(url);
+        const response = await fetch(url);
+        assert.equal(response.headers.get('content-type'), 'image/svg+xml');
+        assert.match(await response.text(), /<rect width="1" height="1" fill="white"/);
+        const body_url = archive.resolve_image('body.png');
+        assert(body_url);
+        assert.equal(await (await fetch(body_url)).text(), 'body bytes');
+        archive.on_page_cleanup();
+    }
+});
+
 test('local TAR preview validates sizes, checksums, regular-file headers, and post data', async t => {
     const root = await temp_directory(t, 'tieba-reader-invalid-');
     const path = join(root, 'archive');
@@ -690,12 +720,16 @@ test('local TAR preview validates sizes, checksums, regular-file headers, and po
     for (const input of ['PK', '\u001f\u008b', '{}', bytes.subarray(0, 513), bytes.subarray(0, 512)]) {
         await assert.rejects(open_tar_archive(file(input)), /未压缩/);
     }
+    async function validate(file: File) {
+        const archive = await open_tar_archive(file);
+        await archive.index_images(() => undefined);
+    }
     const bad_checksum = Buffer.from(bytes);
     bad_checksum[0]++;
-    await assert.rejects(index_tar_file(file(bad_checksum)), /校验失败/);
+    await assert.rejects(validate(file(bad_checksum)), /校验失败/);
     const bad_digits = Buffer.from(bytes);
     bad_digits[153] = 56;
-    await assert.rejects(index_tar_file(file(bad_digits)), /八进制/);
+    await assert.rejects(validate(file(bad_digits)), /八进制/);
     function header(edit: (b: Buffer) => void) {
         const copy = Buffer.from(bytes);
         edit(copy);
@@ -704,16 +738,33 @@ test('local TAR preview validates sizes, checksums, regular-file headers, and po
         copy.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
         return file(copy);
     }
-    await assert.rejects(index_tar_file(header(b => b.write('00000000900\0', 124))), /八进制/);
-    await assert.rejects(index_tar_file(header(b => b.write('00000777777\0', 124))), /不完整/);
-    await assert.rejects(index_tar_file(file(bytes.subarray(0, 1024))), /结束标记/);
+    await assert.rejects(validate(header(b => b.write('00000000900\0', 124))), /八进制/);
+    await assert.rejects(validate(header(b => b.write('00000777777\0', 124))), /不完整/);
+    await assert.rejects(validate(file(bytes.subarray(0, 1024))), /结束标记/);
     await assert.rejects(open_tar_archive(header(b => { b[156] = 50; })), /缺少 post.json/);
-    const prefixed = await index_tar_file(header(b => { b.write('images\0', 345); }));
-    assert(prefixed.has('images/post.json') && !prefixed.has('post.json'));
+    await assert.rejects(open_tar_archive(header(b => { b.write('images\0', 345); })), /缺少 post.json/);
     await assert.rejects(open_tar_archive(file(await tar({ 'viewer.html': '' }))), /缺少 post.json/);
     await assert.rejects(open_tar_archive(file(await tar({ 'post.json': '[' }))), /JSON/);
     for (const invalid of [{ ...post, id: 0 }, { ...post, id: 1.5 }, { ...post, title: 1 }, { ...post, floor_list: null },
         { ...post, floor_list: [{ comment: [] }] }, { ...post, floor_list: [{ comment: {}, sub_comment_list: [null] }] }]) {
         await assert.rejects(open_tar_archive(file(await tar({ 'post.json': JSON.stringify(invalid) }))), /数据格式/);
     }
+});
+
+test('TAR indexing can resume after an out-of-order post, report late corruption, or abort between images', async t => {
+    const root = await temp_directory(t, 'tieba-reader-progressive-');
+    const path = join(root, 'backup.tar');
+    const post = JSON.stringify({ id: 1, title: 'post', floor_list: [] });
+    await write_tar(path, { 'images/first.png': 'first', 'post.json': post, 'images/second.png': 'second', './post.json': post });
+    const file = new File([await readFile(path)], 'backup.tar');
+    const archive = await open_tar_archive(file);
+    assert(archive.resolve_image('first.png'));
+    const found: string[] = [];
+    await assert.rejects(archive.index_images(name => found.push(name)), /重复/);
+    assert.deepEqual(found, ['second.png']);
+    archive.on_page_cleanup();
+
+    const controller = new AbortController();
+    const interrupted = await open_tar_archive(file, controller.signal);
+    await assert.rejects(interrupted.index_images(() => controller.abort()), { name: 'AbortError' });
 });
