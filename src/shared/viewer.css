@@ -308,6 +308,7 @@ body.viewer-active main { max-width: 800px; }
     gap: 6px;
 }
 .rail-jump-row input {
+    appearance: textfield;
     width: 62px;
     padding: 4px 6px;
     border: 1px solid var(--viewer-border);
@@ -315,6 +316,11 @@ body.viewer-active main { max-width: 800px; }
     background: var(--viewer-surface);
     color: var(--viewer-text);
     font: inherit;
+}
+.rail-jump-row input::-webkit-inner-spin-button,
+.rail-jump-row input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
 }
 .rail-jump-row button {
     padding: 4px 10px;
