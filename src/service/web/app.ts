@@ -585,14 +585,20 @@ function setup_reader(): void {
         if (file) { void open_file(file); }
     });
     let drag_depth = 0;
+    // Browsers can expose images dragged from the page as files as well.
+    const page_drag_type = 'application/x-tpbt-page-drag';
+    window.addEventListener('dragstart', event => event.dataTransfer?.setData(page_drag_type, '1'));
+    function is_external_file_drag(transfer: DataTransfer | null): transfer is DataTransfer {
+        return !!transfer && transfer.types.includes('Files') && !transfer.types.includes(page_drag_type);
+    }
     window.addEventListener('dragenter', event => {
-        if (!event.dataTransfer?.types.includes('Files')) { return; }
+        if (!is_external_file_drag(event.dataTransfer)) { return; }
         event.preventDefault();
         drag_depth++;
         overlay.hidden = false;
     });
     window.addEventListener('dragover', event => {
-        if (event.dataTransfer?.types.includes('Files')) {
+        if (is_external_file_drag(event.dataTransfer)) {
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
         }
@@ -604,7 +610,7 @@ function setup_reader(): void {
     window.addEventListener('drop', event => {
         drag_depth = 0;
         overlay.hidden = true;
-        if (!event.dataTransfer?.types.includes('Files')) { return; }
+        if (!is_external_file_drag(event.dataTransfer)) { return; }
         event.preventDefault();
         const file = event.dataTransfer.files[0];
         if (file) { void open_file(file); }

@@ -54,7 +54,7 @@ export async function prepare_archive(archive: Awaited<ReturnType<typeof open_ta
             archive.on_page_cleanup();
             return;
         }
-        // A reply page was replaced. Keep the rest of its floor and neighbouring floors.
+        // A reply or gallery view changed. Keep URLs and pending images still used by the reader.
         for (const [name, images] of waiting) {
             for (const image of images) {
                 if (!retained.contains(image)) { images.delete(image); }

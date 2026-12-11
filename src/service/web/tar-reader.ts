@@ -1,4 +1,5 @@
-import { safe_image_name, type ViewerPost } from '../../shared/viewer-core';
+import { safe_image_name } from '../../shared/viewer-dom';
+import type { ViewerPost } from '../../shared/viewer-core';
 
 interface Entry { offset: number; size: number }
 const block_size = 512;
@@ -74,6 +75,10 @@ function valid_post(value: unknown): value is ViewerPost {
     return record(value) && typeof value.title === 'string' && typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
         && ['tieba_name', 'tieba_url', 'backup_date'].every(key => value[key] === undefined || typeof value[key] === 'string')
         && (value.comment_cnt === undefined || Number.isSafeInteger(value.comment_cnt))
+        && (value.gallery === undefined || (Array.isArray(value.gallery) && value.gallery.every(item =>
+            record(item) && safe_image_name(item.image) && typeof item.visible === 'boolean'
+            && ['floor', 'width', 'height'].every(key => item[key] === undefined
+                || (typeof item[key] === 'number' && Number.isSafeInteger(item[key]) && item[key] > 0)))))
         && Array.isArray(value.floor_list) && value.floor_list.every(floor => record(floor)
             && (floor.index === undefined || Number.isSafeInteger(floor.index)) && valid_comment(floor.comment)
             && (floor.sub_comment_list === undefined || (Array.isArray(floor.sub_comment_list) && floor.sub_comment_list.every(valid_comment))));

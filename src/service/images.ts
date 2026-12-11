@@ -41,12 +41,12 @@ export async function save_image(source: AsyncIterable<Uint8Array>, path: string
 
 /** Keep the existing concurrency and pacing, and retain the first source name for identical bytes. */
 export async function save_images(post: Post, directory: string,
-    download: (url: string, path: string) => Promise<SavedImage | 'empty-avatar'>,
+    download: (url: string, path: string) => Promise<SavedImage | 'empty-avatar' | 'skipped-gallery'>,
     progress: (current: number, total: number) => Promise<void>, signal: AbortSignal,
 ): Promise<Record<string, ArchiveFile | string>> {
     await mkdir(directory, { recursive: true });
     const entries = Object.entries(post.image_map || {});
-    const aliases = new Map<string, string>();
+    const aliases = new Map<string, string | null>();
     const hashes = new Map<string, string>();
     const files: Record<string, ArchiveFile | string> = {};
     let completed = 0;
@@ -65,6 +65,7 @@ export async function save_images(post: Post, directory: string,
         });
         for (const [index, image] of saved.entries()) {
             const name = batch[index][1];
+            if (image === 'skipped-gallery') { aliases.set(name, null); continue; }
             if (image === 'empty-avatar') {
                 aliases.set(name, 'empty-avatar.svg');
                 files['empty-avatar.svg'] = white_avatar;

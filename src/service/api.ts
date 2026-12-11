@@ -1,8 +1,8 @@
 import { config } from './config';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { HttpClient } from './transport';
-import type { ApiRequest } from '../shared/api-collector';
+import type { HttpClient, HttpResponse } from './transport';
+import type { ApiPath, ApiRequest, GalleryRequest } from '../shared/api-collector';
 import type { Log } from './logging';
 
 /** A serial queue with a minimum start interval. Content and image starts use separate instances. */
@@ -52,27 +52,26 @@ function retry_after(value: string | undefined): number {
     return Number.isNaN(milliseconds) ? 0 : Math.max(0, milliseconds);
 }
 
-export function create_api_request(context: HttpClient, post_url: string, pacer: RequestPacer, signal: AbortSignal, log?: Log): ApiRequest {
-    const attempt: ApiRequest = async (path, parameters) => {
+function json_request<Path extends string>(pacer: RequestPacer, signal: AbortSignal, log: Log | undefined,
+    send: (path: Path, parameters: Record<string, string>) => Promise<HttpResponse>,
+    read: (response: HttpResponse) => Promise<string>,
+    parse: (result: Record<string, unknown>, path: Path) => unknown,
+) {
+    const attempt = async (path: Path, parameters: Record<string, string>) => {
         const transport_error = (error: unknown): never => {
             signal.throwIfAborted();
             // Keep transport diagnostics concise; never include request headers.
             const detail = error instanceof Error ? error.message.split('\n')[0] : '未知传输错误';
             throw new RetryableApiError(`${path}: 请求失败，${detail}`);
         };
-        const response = await context.post(`https://tieba.baidu.com${path}`, {
-            authenticated: true,
-            form: sign_form(parameters),
-            headers: { Referer: post_url, 'X-Requested-With': 'XMLHttpRequest' },
-            timeout: config.request_timeout_ms,
-        }).catch(transport_error);
+        const response = await send(path, parameters).catch(transport_error);
         try {
             signal.throwIfAborted();
             if ([408, 429, 500, 502, 503, 504].includes(response.status())) {
                 throw new RetryableApiError(`${path}: HTTP ${response.status()}`, retry_after(response.headers()['retry-after']));
             }
             if (response.status() !== 200) { throw new Error(`${path}: HTTP ${response.status()}`); }
-            const body = await response.text().catch(transport_error);
+            const body = await read(response).catch(transport_error);
             signal.throwIfAborted();
             let value: unknown;
             try { value = JSON.parse(body); }
@@ -81,20 +80,10 @@ export function create_api_request(context: HttpClient, post_url: string, pacer:
                 throw new Error(`${path}: ${captcha ? '返回百度安全验证页面' : '响应不是 JSON'}`);
             }
             if (!value || typeof value !== 'object' || Array.isArray(value)) { throw new Error(`${path}: JSON 响应应为对象`); }
-            const result = value as Record<string, unknown>;
-            if (result.error_code === undefined) { throw new Error(`${path}: 响应缺少 error_code`); }
-            if (result.error_code !== 0 && result.error_code !== '0') {
-                const message = `${path}: error_code=${String(result.error_code)}${typeof result.error_msg === 'string' ? `，${result.error_msg}` : ''}`;
-                if (path === '/c/f/pb/page_pc') {
-                    if (result.error_code === 4 || result.error_code === '4') { throw new PostUnavailableError(message, 'post_deleted'); }
-                    if (result.error_code === 350008 || result.error_code === '350008') { throw new PostUnavailableError(message, 'post_hidden'); }
-                }
-                throw new Error(message);
-            }
-            return result.data ?? result;
+            return parse(value as Record<string, unknown>, path);
         } finally { await response.dispose(); }
     };
-    return async (path, parameters) => {
+    return async (path: Path, parameters: Record<string, string>) => {
         for (let retries = 0; ; retries++) {
             try {
                 // Every attempt uses the shared pacer; the transport does not retry.
@@ -118,4 +107,33 @@ export function create_api_request(context: HttpClient, post_url: string, pacer:
             }
         }
     };
+}
+
+export function create_api_request(context: HttpClient, post_url: string, pacer: RequestPacer, signal: AbortSignal, log?: Log): ApiRequest {
+    return json_request<ApiPath>(pacer, signal, log, (path, parameters) => context.post(`https://tieba.baidu.com${path}`, {
+        authenticated: true, form: sign_form(parameters), timeout: config.request_timeout_ms,
+        headers: { Referer: post_url, 'X-Requested-With': 'XMLHttpRequest' },
+    }), response => response.text(), (result, path) => {
+        if (result.error_code === undefined) { throw new Error(`${path}: 响应缺少 error_code`); }
+        if (result.error_code !== 0 && result.error_code !== '0') {
+            const message = `${path}: error_code=${String(result.error_code)}${typeof result.error_msg === 'string' ? `，${result.error_msg}` : ''}`;
+            if (path === '/c/f/pb/page_pc') {
+                if (result.error_code === 4 || result.error_code === '4') { throw new PostUnavailableError(message, 'post_deleted'); }
+                if (result.error_code === 350008 || result.error_code === '350008') { throw new PostUnavailableError(message, 'post_hidden'); }
+            }
+            throw new Error(message);
+        }
+        return result.data ?? result;
+    });
+}
+
+export function create_gallery_request(context: HttpClient, post_url: string, pacer: RequestPacer, signal: AbortSignal, log?: Log): GalleryRequest {
+    const request = json_request(pacer, signal, log, (path, parameters) =>
+        context.get(`https://tieba.baidu.com${path}?${new URLSearchParams(parameters)}`, {
+            timeout: config.request_timeout_ms, headers: { Referer: post_url, 'X-Requested-With': 'XMLHttpRequest' },
+        }), async response => {
+        const utf8 = /charset\s*=\s*["']?utf-8\b/i.test(response.headers()['content-type'] ?? '');
+        return new TextDecoder(utf8 ? 'utf-8' : 'gb18030').decode(await response.bytes());
+    }, result => result);
+    return parameters => request('/photo/bw/picture/guide', parameters);
 }

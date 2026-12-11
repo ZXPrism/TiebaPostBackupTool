@@ -12,8 +12,15 @@ if (args.some(arg => arg.startsWith('--') && !['--normalize-images', '--strict']
     || args.filter(arg => !arg.startsWith('--')).length > 1) {
     throw new Error('用法: npm run regression:live -- [tests/regression/post.json] [--normalize-images] [--strict]');
 }
-const baseline_path = args.find(arg => !arg.startsWith('--')) ?? 'tests/regression/post.json';
-const baseline = JSON.parse(await readFile(baseline_path, 'utf8')) as Post;
+const baseline_path = args.find(arg => !arg.startsWith('--'));
+const baseline = JSON.parse(await readFile(baseline_path ?? 'tests/regression/post.json', 'utf8')) as Post;
+if (!baseline_path) {
+    // The historical plugin export predates galleries. Compare live runs to the same
+    // floor baseline plus the independently verified slide index for this thread.
+    const supplement = JSON.parse(await readFile('tests/regression/live-gallery.json', 'utf8')) as Pick<Post, 'image_map' | 'gallery'>;
+    baseline.gallery = supplement.gallery;
+    baseline.image_map = { ...baseline.image_map, ...supplement.image_map };
+}
 const post = parse_post_url(String(baseline.id));
 const now = new Date().toISOString();
 const id = randomUUID();

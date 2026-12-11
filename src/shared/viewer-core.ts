@@ -1,10 +1,12 @@
+import { element, find, safe_image_name } from './viewer-dom';
+import { gallery_dialog, setup_gallery } from './viewer-gallery';
 import type { Comment, ExportedPost } from './types';
 import { escape_html, reply_prefix } from './html';
 
 type ViewerComment = Partial<Comment>;
 interface ViewerFloor { index?: number; comment: ViewerComment; sub_comment_list?: ViewerComment[] }
 export type ViewerPost = Pick<ExportedPost, 'id' | 'title'> &
-    Partial<Pick<ExportedPost, 'tieba_name' | 'tieba_url' | 'comment_cnt' | 'backup_date'>> & { floor_list: ViewerFloor[] };
+    Partial<Pick<ExportedPost, 'tieba_name' | 'tieba_url' | 'comment_cnt' | 'backup_date' | 'gallery'>> & { floor_list: ViewerFloor[] };
 
 function http_url(value?: string | null): URL | undefined {
     if (!value) { return; }
@@ -32,11 +34,7 @@ export function prepare_viewer_post(post: ViewerPost) {
         sub_comment_list: floor.sub_comment_list.map(c => c.reply_to_author && c.content
             ? { ...c, content: c.content.replace(reply_prefix, '') } : c),
     } : floor);
-    return { floor_list, owner_floor_indexes };
-}
-
-export function safe_image_name(name: unknown): name is string {
-    return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !/[^A-Za-z0-9._-]/.test(name);
+    return { floor_list, owner_floor_indexes, ...(post.gallery?.length ? { gallery: post.gallery } : {}) };
 }
 
 const icon = (path: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
@@ -70,7 +68,8 @@ export function render_viewer_shell(post: ViewerPost): string {
         ${time}
         <div class="meta original-post">原贴：<a class="author-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a></div>
         <div class="meta">贴吧: <a class="author-link" href="${escape_html(http_url(post.tieba_url)?.href ?? '#')}" target="_blank" rel="noopener noreferrer">${escape_html(post.tieba_name ?? '')}</a> |
-            楼层: ${post.floor_list.length} | 回复: ${post.comment_cnt ?? 0}</div>
+            楼层: ${post.floor_list.length} | 回复: ${post.comment_cnt ?? 0}${post.gallery?.length
+                ? ` | <button type="button" class="header-gallery-btn">图册: ${post.gallery.length}</button>` : ''}</div>
     </div>
     <div id="content"></div>
     <!-- Material Icons by Google, Apache-2.0 -->
@@ -82,6 +81,7 @@ export function render_viewer_shell(post: ViewerPost): string {
                 <svg class="theme-auto" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.85 12.65h2.3L12 9l-1.15 3.65zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12 20 8.69zM14.3 16l-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9h-1.9z"/></svg>
             </button>
             <button type="button" class="rail-owner" aria-pressed="false" aria-label="只看楼主" title="只看楼主">楼主</button>
+            ${post.gallery?.length ? `<button type="button" class="rail-gallery" aria-label="打开图册" aria-pressed="false" title="图册">${icon('M22 16V4c0-1.1-.9-2-2-2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2zm-11-4l2.03 2.71L16 11l4 5H8l3-4zM2 6v14c0 1.1.9 2 2 2h14v-2H4V6H2z')}</button>` : ''}
             ${step_button(-1, 'rail-prev')}
             <button type="button" class="rail-page-btn" data-toggle aria-expanded="false" title="跳转页码">
                 <span class="rail-page-cur"></span><span class="rail-page-sep" aria-hidden="true"></span><span class="rail-page-total"></span>
@@ -90,26 +90,13 @@ export function render_viewer_shell(post: ViewerPost): string {
             <button type="button" class="rail-top" title="回到顶部" aria-label="回到顶部">${icon('M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z')}</button>
         </div>
         ${jump_popover()}
-    </aside>`;
+    </aside>${post.gallery?.length ? gallery_dialog(previous_icon, next_icon) : ''}`;
 }
 
 interface ViewerOptions {
     bind_image(image: HTMLImageElement, name: string): void;
     on_page_cleanup?(retained?: HTMLElement): void;
     on_theme_toggle?(): void;
-}
-
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, class_name: string, text = '') {
-    const el = document.createElement(tag);
-    el.className = class_name;
-    el.textContent = text;
-    return el;
-}
-
-function find<T extends HTMLElement = HTMLElement>(parent: HTMLElement, selector: string): T {
-    const result = parent.querySelector<T>(selector);
-    if (!result) { throw new Error(`Missing viewer control ${selector}`); }
-    return result;
 }
 
 function link(label: string, href: string, class_name: string) {
@@ -256,6 +243,7 @@ export function hydrate_viewer(container: HTMLElement, data: ReturnType<typeof p
 
     function render_floor(floor: ViewerFloor) {
         const wrapper = element('div', 'floor');
+        if (floor.index !== undefined) { wrapper.dataset.floor = String(floor.index); }
         const byline = element('div', 'author-line');
         byline.append(author_line(floor.comment, false, options.bind_image));
         wrapper.append(element('div', 'floor-index', `${floor.index ?? ''}楼`), byline, safe_content(floor.comment.content ?? '', options.bind_image));
@@ -308,6 +296,16 @@ export function hydrate_viewer(container: HTMLElement, data: ReturnType<typeof p
     };
     find(rail, '.rail-top').onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
     find(rail, '.rail-theme').onclick = () => options.on_theme_toggle?.();
+    if (data.gallery?.length) {
+        setup_gallery(container, data.gallery, options.bind_image, () => options.on_page_cleanup?.(container), floor => {
+            const index = data.floor_list.findIndex(item => item.index === floor);
+            if (index < 0) { return; }
+            owner.setAttribute('aria-pressed', 'false');
+            visible = data.floor_list;
+            render_page(Math.floor(index / 30) + 1, false);
+            content.querySelector(`[data-floor="${floor}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        });
+    }
     render_page(1, false);
 
     const events = new AbortController();

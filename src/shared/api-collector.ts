@@ -1,11 +1,14 @@
-import type { Comment, Floor, Post } from './types';
+import { allowed_url } from './resource-url';
+import type { CollectedGalleryImage, Comment, Floor, Post } from './types';
 import type { CollectionProgress, Progress } from './progress';
 import { decode_html, escape_html as escape, reply_prefix } from './html';
 
 export type ApiPath = '/c/f/pb/page_pc' | '/c/f/pb/nestedFloor' | '/c/f/pb/floor';
 export type ApiRequest = (path: ApiPath, parameters: Record<string, string>) => Promise<unknown>;
 export interface Collection {
-    metadata: Omit<Post, 'floor_list' | 'image_map'>;
+    metadata: Omit<Post, 'floor_list' | 'image_map' | 'gallery'>;
+    forum_name: string;
+    floor_posts: Map<number, { floor: number; image_urls: string[] }>;
     floors: Floor[];
     notes: string[];
 }
@@ -158,7 +161,7 @@ function emoticon_url(name: string, label: unknown): string {
 }
 
 /** Render supported structured content. Unknown types fail rather than disappearing from a backup. */
-export function render_api_content(value: unknown, note?: (message: string) => void): string {
+export function render_api_content(value: unknown, note?: (message: string) => void, image_urls?: string[]): string {
     if (empty_content_reason(value)) {
         note?.('接口未返回正文，已标注“此处内容暂无法备份”');
         return '<strong>此处内容暂无法备份</strong>';
@@ -192,6 +195,7 @@ export function render_api_content(value: unknown, note?: (message: string) => v
                 const dimensions = text(item.bsize, 'content.bsize').match(/^(\d+),(\d+)$/);
                 if (!dimensions) { throw new Error('接口图片 bsize 格式无效'); }
                 const source = type === 20 ? link(item.src, 'content.src') : original_image(item);
+                image_urls?.push(decode_html(source));
                 return `<img class="${type === 20 ? 'BDE_Smiley' : 'BDE_Image'}" src="${source}" width="${dimensions[1]}" height="${dimensions[2]}">`;
             }
             case 8: {
@@ -250,9 +254,9 @@ function read_page_users(value: unknown, users: Map<number, RecordValue>): Recor
     return guests.size === 1 ? guests.values().next().value : undefined;
 }
 
-function render_record(raw: RecordValue, page_guest?: RecordValue): RenderedComment {
+function render_record(raw: RecordValue, page_guest?: RecordValue, image_urls?: string[]): RenderedComment {
     let notes: string[] | undefined;
-    const content = render_api_content(raw.content, message => { (notes ??= []).push(message); });
+    const content = render_api_content(raw.content, message => { (notes ??= []).push(message); }, image_urls);
     const author = raw.author ?? (Number(raw.author_id) === 0 ? page_guest : undefined);
     return { id: raw.id, author_id: raw.author_id, author, time: raw.time, content, notes };
 }
@@ -291,6 +295,8 @@ export async function collect_api(
     on_unlocated_fold?: (summary: UnlocatedFoldSummary) => Promise<void>,
 ): Promise<Collection> {
     const users = new Map<number, RecordValue>();
+    let forum_name = '';
+    const floor_posts: Collection['floor_posts'] = new Map();
     const collected_floors: RenderedFloor[] = [];
     const pinned_floors: RenderedFloor[] = [];
     const seen = new Set<number>();
@@ -359,10 +365,10 @@ export async function collect_api(
         const reply_count = integer(thread.reply_num, 'thread.reply_num');
         if (!metadata) {
             const forum = object(result.forum, 'forum');
-            const name = text(forum.name, 'forum.name');
+            forum_name = text(forum.name, 'forum.name');
             metadata = {
-                id: post_id, title: text(thread.title, 'thread.title'), tieba_name: `${name}吧`,
-                tieba_url: `https://tieba.baidu.com/f?kw=${encodeURIComponent(name)}&ie=utf-8`,
+                id: post_id, title: text(thread.title, 'thread.title'), tieba_name: `${forum_name}吧`,
+                tieba_url: `https://tieba.baidu.com/f?kw=${encodeURIComponent(forum_name)}&ie=utf-8`,
                 // Tieba's PC reply header subtracts the opening post from thread.reply_num.
                 page_cnt: total, comment_cnt: Math.max(0, reply_count - 1),
             };
@@ -409,7 +415,9 @@ export async function collect_api(
                 if (seen.has(id)) { continue; }
                 if (!pinned && floor <= (collected_floors.at(-1)?.floor ?? 0)) { throw new Error(`接口出现乱序楼层: floor=${floor}, post_id=${id}`); }
                 // Detect unsupported content on receipt, before fetching later pages.
-                const rendered = render_record(post, page_guest);
+                const image_urls: string[] = [];
+                const rendered = render_record(post, page_guest, image_urls);
+                floor_posts.set(id, { floor, image_urls });
                 const replies: RenderedComment[] = [];
                 await report_empty(post, post);
                 if (folded) { found_fold_content = true; }
@@ -518,5 +526,57 @@ export async function collect_api(
     }
     collection.replies = { current: completed_replies, total: completed_replies, complete: true };
     await report({ stage: '内容采集完成' });
-    return { metadata, floors, notes };
+    return { metadata, floors, notes, forum_name, floor_posts };
+}
+
+export type GalleryRequest = (parameters: Record<string, string>) => Promise<unknown>;
+
+function extract_pic_hash(url: string): string | undefined {
+    return new URL(url).pathname.match(/\/([0-9a-f]{32,64})\.[a-z0-9]+$/i)?.[1].toLowerCase();
+}
+
+export async function collect_gallery(post_id: number, forum_name: string, floor_posts: Collection['floor_posts'],
+    request: GalleryRequest, signal: AbortSignal, max_pages = 200) {
+    const slots = new Map<number, CollectedGalleryImage>();
+    const notes: string[] = [];
+    let highest = 0;
+    let cursor = '';
+    let total = 0;
+    for (let page = 0; page < max_pages; page++) {
+        signal.throwIfAborted();
+        const result = object(await request({ kw: forum_name, tid: String(post_id), see_lz: '0', from_page: '0',
+            alt: 'jview', next: '50', prev: '0', ...(cursor ? { pic_id: cursor } : {}) }), 'guide');
+        signal.throwIfAborted();
+        const data = object(result.data, 'guide.data');
+        if (String(result.no) !== '0' && String(data.pic_amount) !== '0') {
+            throw new Error(`图册接口返回错误 no=${String(result.no)}`);
+        }
+        total = integer(data.pic_amount, 'pic_amount');
+        if (!total || Array.isArray(data.pic_list)) { break; }
+        const entries = Object.entries(object(data.pic_list, 'pic_list'));
+        if (!entries.length) { break; }
+        const previous = highest;
+        for (const [key, value] of entries) {
+            if (!/^#[1-9]\d*$/.test(key)) { throw new Error('图册序号无效'); }
+            const slot = integer(key.slice(1), '图册序号', 1);
+            if (slots.has(slot)) { continue; }
+            const raw = object(value, key);
+            const original = object(object(raw.img, 'img').original, 'img.original');
+            const id = text(original.id, 'original.id');
+            if (!id) { throw new Error('缺少图册原图 ID'); }
+            const url = http_url(original.waterurl, 'original.waterurl').href;
+            if (!allowed_url(url)) { throw new Error('图册原图地址不在允许的域名内'); }
+            const match = floor_posts.get(integer(raw.post_id, 'post_id', 1));
+            const hash = id.toLowerCase();
+            const source = match?.image_urls.find(image => extract_pic_hash(image) === hash);
+            slots.set(slot, { source_url: source ?? url, visible: Boolean(source),
+                ...(match && (source ? { floor: match.floor } : { pending_floor: match.floor })),
+                ...(original.width !== undefined && original.width !== null ? { width: integer(original.width, 'original.width', 1) } : {}),
+                ...(original.height !== undefined && original.height !== null ? { height: integer(original.height, 'original.height', 1) } : {}) });
+            if (slot > highest) { highest = slot; cursor = id; }
+        }
+        if (highest >= total || highest === previous) { break; }
+    }
+    if (slots.size && slots.size < total) { notes.push(`图册索引未完整返回，已取得 ${slots.size} / ${total} 张图片`); }
+    return { gallery: [...slots].sort(([a], [b]) => a - b).map(([, item]) => item), notes };
 }

@@ -1,0 +1,76 @@
+{
+  "image_map": {
+    "https://imgsa.baidu.com/forum/pic/item/bdc35d2a2834349bc57f3703cbea15ce37d3be2e.jpg": "image_25.jpg",
+    "https://imgsa.baidu.com/forum/pic/item/08bc1122720e0cf3650f177d0846f21fbc09aaaf.jpg": "image_26.jpg"
+  },
+  "gallery": [
+    {
+      "visible": true,
+      "floor": 2,
+      "width": 506,
+      "height": 900,
+      "image": "image_1.jpg"
+    },
+    {
+      "visible": true,
+      "floor": 8,
+      "width": 506,
+      "height": 900,
+      "image": "image_2.jpg"
+    },
+    {
+      "visible": true,
+      "floor": 9,
+      "width": 506,
+      "height": 900,
+      "image": "image_3.jpg"
+    },
+    {
+      "visible": true,
+      "floor": 10,
+      "width": 506,
+      "height": 900,
+      "image": "image_4.jpg"
+    },
+    {
+      "visible": false,
+      "width": 506,
+      "height": 900,
+      "image": "image_25.jpg"
+    },
+    {
+      "visible": true,
+      "floor": 12,
+      "width": 506,
+      "height": 900,
+      "image": "image_5.jpg"
+    },
+    {
+      "visible": false,
+      "width": 506,
+      "height": 900,
+      "image": "image_26.jpg"
+    },
+    {
+      "visible": true,
+      "floor": 14,
+      "width": 506,
+      "height": 900,
+      "image": "image_6.jpg"
+    },
+    {
+      "visible": true,
+      "floor": 22,
+      "width": 506,
+      "height": 900,
+      "image": "image_8.jpg"
+    },
+    {
+      "visible": true,
+      "floor": 26,
+      "width": 854,
+      "height": 480,
+      "image": "image_11.jpg"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import { create_test_queue, temp_directory, test_backup, wait_for_job, wait_until } from './helpers';
+import { prepare_viewer_post, render_viewer_shell } from '../src/shared/viewer-core';
 import { create_viewer_html } from '../src/shared/viewer';
 import { write_tar } from '../src/service/archive';
 import { open_tar_archive } from '../src/service/web/tar-reader';
@@ -19,7 +20,7 @@ import { parse_post_url, type Job } from '../src/service/model';
 import { parse_post_input } from '../src/shared/post-url';
 import { format_remaining_time } from '../src/shared/progress';
 import { running_progress, record_progress } from '../src/service/progress';
-import { allowed_url } from '../src/service/resource-url';
+import { allowed_url } from '../src/shared/resource-url';
 import { type JobQueue, QueueFullError } from '../src/service/queue';
 
 const bytes = await readFile('tests/regression/post.json');
@@ -767,4 +768,48 @@ test('TAR indexing can resume after an out-of-order post, report late corruption
     const controller = new AbortController();
     const interrupted = await open_tar_archive(file, controller.signal);
     await assert.rejects(interrupted.index_images(() => controller.abort()), { name: 'AbortError' });
+});
+
+test('gallery data and controls are optional and filenames normalize without masking visibility or ordering changes', () => {
+    const legacy: Post = { ...baseline, floor_list: [] };
+    for (const post of [legacy, { ...legacy, gallery: [] }]) {
+        assert(!Object.hasOwn(prepare_viewer_post(post), 'gallery'));
+        assert.doesNotMatch(render_viewer_shell(post), /header-gallery-btn|rail-gallery|gallery-dialog/);
+    }
+    const post = { ...legacy, image_map: { 'https://example.org/a.jpg': 'a.jpg', 'https://example.org/b.jpg': 'b.jpg' },
+        gallery: [{ image: 'a.jpg', visible: true, floor: 7 }, { image: 'b.jpg', visible: false }] };
+    assert.deepEqual(prepare_viewer_post(post).gallery, post.gallery);
+    const html = render_viewer_shell(post);
+    assert.match(html, /class="header-gallery-btn">图册: 2/);
+    assert.match(html, /class="rail-gallery".*aria-pressed="false"/);
+    assert.match(html, /<dialog class="gallery-dialog"/);
+    assert.doesNotMatch(html, /\sstyle=/);
+    const renamed = structuredClone(post);
+    renamed.image_map['https://example.org/b.jpg'] = renamed.gallery[1].image = 'other.jpg';
+    assert.deepEqual(compare_posts(post, renamed, true), []);
+    assert(compare_posts(post, renamed).length);
+    renamed.gallery.reverse();
+    assert(compare_posts(post, renamed, true).length);
+    renamed.gallery.reverse();
+    renamed.gallery[1].visible = true;
+    assert(compare_posts(post, renamed, true).length);
+    assert(compare_posts(legacy, post, true).length);
+});
+
+test('TAR gallery metadata validates filenames, visibility, floor numbers and dimensions before mounting', async t => {
+    const root = await temp_directory(t, 'tieba-gallery-reader-');
+    const path = join(root, 'archive.tar');
+    const post = { title: '图册', id: 123, floor_list: [] };
+    async function open(gallery: unknown) {
+        await write_tar(path, { 'post.json': JSON.stringify({ ...post, gallery }) });
+        return open_tar_archive(new File([await readFile(path)], 'backup.tar'));
+    }
+    const item = { image: 'first.jpg', visible: true, floor: 7, width: 25, height: 80 };
+    for (const gallery of [undefined, [], [item], [{ image: 'hidden.jpg', visible: false }]]) {
+        assert.deepEqual((await open(gallery)).post.gallery, gallery);
+    }
+    for (const gallery of [null, {}, [null], [{ ...item, image: '../bad.svg' }], [{ ...item, visible: 0 }],
+        [{ ...item, floor: '7' }], [{ ...item, width: -1 }], [{ ...item, height: 2.5 }]]) {
+        await assert.rejects(open(gallery), /数据格式/);
+    }
 });

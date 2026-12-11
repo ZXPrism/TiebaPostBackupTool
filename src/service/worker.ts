@@ -7,10 +7,10 @@ import { finalize_post } from '../shared/post';
 import { ImageHandler } from '../shared/image_handler';
 import type { BackupSummary } from '../shared/service-contract';
 import { create_snapshot } from './snapshot';
-import { allowed_url } from './resource-url';
+import { allowed_url } from '../shared/resource-url';
 import { config } from './config';
-import { collect_api } from '../shared/api-collector';
-import { create_api_request, RequestPacer } from './api';
+import { collect_api, collect_gallery } from '../shared/api-collector';
+import { create_api_request, create_gallery_request, RequestPacer } from './api';
 import type { Job, Progress } from './model';
 import { compressed_file } from './compression';
 import type { Log } from './logging';
@@ -58,14 +58,23 @@ export function create_runner(
         signal.addEventListener('abort', abort, { once: true });
         try {
             signal.throwIfAborted();
-            const { floors, notes, metadata } = await collect_api(job.post_id,
+            const { floors, notes, metadata, forum_name, floor_posts } = await collect_api(job.post_id,
                 create_api_request(context.request, job.url, pacer, signal, log), progress, signal, config.max_api_pages,
                 async location => { await log?.('warn', 'api_content_empty', location); },
                 async summary => { await log?.('warn', 'api_fold_summary_unresolved', { ...summary,
                     message: '接口标记存在折叠内容，但遍历楼层后未返回具体折叠楼层，继续备份已返回内容' }); });
+            const { gallery, notes: gallery_notes } = await collect_gallery(job.post_id, forum_name, floor_posts,
+                create_gallery_request(context.request, job.url, pacer, signal, log), signal, config.max_api_pages)
+                .catch(async error => {
+                    signal.throwIfAborted();
+                    await log?.('warn', 'gallery_collection_failed', error);
+                    return { gallery: [], notes: [`图册采集失败：${error instanceof Error ? error.message : String(error)}`] };
+                });
+            notes.push(...gallery_notes);
+            signal.throwIfAborted();
             let image_error: unknown;
             const images = new ImageHandler();
-            const post = finalize_post(metadata, floors, images);
+            const post = finalize_post(metadata, floors, images, gallery);
             const post_path = join(directory, 'post.json');
             const download_count = Object.keys(post.image_map || {}).length;
             await progress({ stage: '下载图片', current: 0, total: download_count });
@@ -85,6 +94,12 @@ export function create_runner(
                             await log?.('warn', 'image_retry', { url, attempt: retries + 1, next_attempt: retries + 2,
                                 reason: error.message });
                             continue;
+                        }
+                        if (images.gallery_only_urls.has(url)) {
+                            const reason = error instanceof Error ? error.message : String(error);
+                            await log?.('warn', 'gallery_image_skipped', { url, reason });
+                            notes.push(`图册图片已跳过：${url}（${reason}）`);
+                            return 'skipped-gallery';
                         }
                         const name = post.image_map?.[url];
                         const floors = name ? post.floor_list.filter(floor => [floor.comment, ...(floor.sub_comment_list || [])]
@@ -107,6 +122,7 @@ export function create_runner(
                 throw error;
             });
             signal.throwIfAborted();
+            images.resolve_gallery_visibility(post);
             await progress({ stage: '整理图片' });
             const image_count = Object.keys(saved_images).length;
             const exported = { ...post, backup_date: new Date().toISOString() };

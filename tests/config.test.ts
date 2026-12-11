@@ -94,7 +94,7 @@ test('API attempts and image batches honor configured retry, timeout and concurr
                 attempts++;
                 assert.equal(options.timeout, 1234);
                 return { status: () => 503, ok: () => false, headers: () => ({}),
-                    text: async () => '', stream: async function* () { yield Buffer.alloc(0); }, dispose: async () => {} };
+                    text: async () => '', bytes: async () => Buffer.alloc(0), stream: async function* () { yield Buffer.alloc(0); }, dispose: async () => {} };
             },
             async get() { throw new Error('unexpected GET'); },
         }, 'https://tieba.baidu.com/p/123', new RequestPacer(0), new AbortController().signal);

@@ -125,6 +125,11 @@ function canonicalize(post: Post, normalize_images: boolean): unknown {
             }
         }
     }
+    for (const item of copy.gallery ?? []) {
+        const url = reverse.get(item.image);
+        if (!url) { throw new Error(`缺少图片映射: ${item.image}`); }
+        item.image = url;
+    }
     // Keep the entire source URL set, including otherwise unreferenced images.
     return { ...copy, image_map: Object.keys(copy.image_map || {}).sort() };
 }

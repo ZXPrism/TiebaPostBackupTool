@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { collect_api, render_api_content, type ApiRequest } from '../src/shared/api-collector';
+import { collect_api, collect_gallery, render_api_content, type ApiRequest } from '../src/shared/api-collector';
 import { finalize_post } from '../src/shared/post';
 import { create_viewer_html } from '../src/shared/viewer';
 import { compare_posts, normalize_content_spaces, regression_report } from '../src/shared/regression';
-import { create_api_request, RequestPacer, sign_form } from '../src/service/api';
+import { create_api_request, create_gallery_request, RequestPacer, sign_form } from '../src/service/api';
 import type { HttpClient, HttpResponse, HttpSession } from '../src/service/transport';
 import { create_runner } from '../src/service/worker';
 import { config } from '../src/service/config';
@@ -27,6 +27,14 @@ const fixtures = JSON.parse(await readFile('tests/regression/api-responses.json'
 const baseline = JSON.parse(await readFile('tests/regression/post.json', 'utf8')) as ExportedPost;
 const signal = new AbortController().signal;
 const progress = async () => undefined;
+
+const empty_guide = { no: 0, data: { pic_amount: 0, pic_list: {} } };
+
+async function empty_gallery_get(url: string) {
+    assert.equal(new URL(url).pathname, '/photo/bw/picture/guide');
+    return { status: () => 200, headers: () => ({}), bytes: async () => new TextEncoder().encode(JSON.stringify(empty_guide)),
+        dispose: async () => undefined };
+}
 
 function replay(records = structuredClone(fixtures)): { request: ApiRequest; calls: string[] } {
     const calls: string[] = [];
@@ -772,7 +780,7 @@ test('API service runner creates real JSON/viewer/TAR through the queue without 
     let closed = 0;
     const context = {
         close: async () => { closed++; },
-        request: { post: async (url: string, options: { form: Record<string, string> }) => {
+        request: { get: empty_gallery_get, post: async (url: string, options: { form: Record<string, string> }) => {
             const path = new URL(url).pathname;
             const record = fixtures.find(f => f.path === path && Object.entries(f.parameters).every(([k, v]) => options.form[k] === v));
             assert(record);
@@ -856,7 +864,7 @@ test('empty floor and reply avatars share a white archive image, while an empty 
         content: [{ type: 0, text: 'reply' }] }] };
     const context = {
         close: async () => undefined,
-        request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
+        request: { get: empty_gallery_get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
     const runner = create_runner(async function* (_context, url) {
         if (!url.includes('/portrait/item/')) { yield Buffer.from('body image'); }
@@ -893,7 +901,7 @@ test('verified unavailable original produces a complete job with a note in the a
     response.post_list = [];
     const context = {
         close: async () => undefined,
-        request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
+        request: { get: empty_gallery_get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
     const root = await temp_directory(t, 'tieba-api-missing-original-');
     const queue = create_test_queue(root, create_runner(async function* (_context, url) {
@@ -926,7 +934,7 @@ test('recorded empty floor completes a backup and writes its exact location to t
     (response.user_list as unknown[]).push(fixture.author);
     const context = {
         close: async () => undefined,
-        request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
+        request: { get: empty_gallery_get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
     const root = await temp_directory(t, 'tieba-api-empty-content-');
     const queue = create_test_queue(root, create_runner(async function* () { yield Buffer.from('avatar'); },
@@ -1186,6 +1194,7 @@ test('native HTTP backend backs up fixtures and scopes the environment cookie', 
         }
         assert.equal(init.method, 'GET');
         assert.equal(headers.has('cookie'), false, 'Image GETs must be anonymous on every hop');
+        if (url.pathname === '/photo/bw/picture/guide') { return Response.json(empty_guide); }
         image_requests.push(url.href);
         if (image_requests.length === 1) { return Response.redirect(redirected_image); }
         return new Response('synthetic-image', { headers: { 'content-type': 'image/png' } });
@@ -1445,7 +1454,7 @@ test('unlocated fold summary is logged once and the full worker completes nested
     const { request, calls } = replay(records);
     const context = {
         close: async () => undefined,
-        request: { post: async (url: string, options: { form: Record<string, string> }) => {
+        request: { get: empty_gallery_get, post: async (url: string, options: { form: Record<string, string> }) => {
             const data = await request(new URL(url).pathname as Parameters<ApiRequest>[0], options.form);
             return { status: () => 200, text: async () => JSON.stringify({ error_code: 0, data }), dispose: async () => undefined };
         } },
@@ -1664,6 +1673,7 @@ test('image body interruptions retry through the image pacer, stop after three r
                 if (scenario === 'cancel') { controller.abort(new Error('test cancellation')); }
             });
             const send: typeof fetch = async (url, options) => {
+                if (new URL(String(url)).pathname === '/photo/bw/picture/guide') { return Response.json(empty_guide); }
                 if (new URL(String(url)).hostname === 'tieba.baidu.com') { return Response.json(response); }
                 assert.equal(new Headers(options?.headers).get('cookie'), null);
                 starts.push(now);
@@ -1730,7 +1740,7 @@ test('worker waits for concurrent writes and cleans image files on download fail
         response.post_list = [];
         const context = {
             close: async () => undefined,
-            request: { post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
+            request: { get: empty_gallery_get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
         } as unknown as HttpSession;
         const root = await temp_directory(t, 'tieba-image-cleanup-');
         const controller = new AbortController();
@@ -1811,5 +1821,153 @@ test('promoted answer recovery rejects mismatched IDs, invalid or conflicting fl
         const { request, calls } = replay(records);
         await assert.rejects(collect_api(baseline.id, request, progress, signal), /ID 不匹配|floor.*安全整数|相同的原始楼层编号/);
         if (scenario === 'unmarked') { assert.equal(calls.length, 1); }
+    }
+});
+
+function guide_item(slot: number, post_id = 91) {
+    const id = slot.toString(16).padStart(40, '0');
+    return { post_id, img: { original: { id, waterurl: `https://tiebapic.baidu.com/forum/pic/item/${id}.jpg?tbpicau=signed&v=1`, width: 30, height: 40 } } };
+}
+
+test('gallery guide sorts numeric slots, follows overlapping cursors, and matches photos within their floor', async () => {
+    const visible = guide_item(2);
+    const url = `https://imgsrc.baidu.com/forum/pic/item/${visible.img.original.id}.png?original=1`;
+    const floors = new Map([[91, { floor: 7, image_urls: [url] }]]);
+    const window = (start: number, end: number) => Object.fromEntries(Array.from({ length: end - start + 1 }, (_, i) => {
+        const slot = start + i;
+        return [`#${slot}`, guide_item(slot, slot === 1 ? 92 : 91)];
+    }).sort(([a], [b]) => String(a).localeCompare(String(b))));
+    const calls: Record<string, string>[] = [];
+    const { gallery, notes } = await collect_gallery(123, '游戏王罪', floors, async parameters => {
+        calls.push(parameters);
+        return { no: 0, data: { pic_amount: 34, pic_list: parameters.pic_id ? window(15, 34) : window(1, 30) } };
+    }, signal);
+    assert.deepEqual(calls, [{ kw: '游戏王罪', tid: '123', see_lz: '0', from_page: '0', alt: 'jview', next: '50', prev: '0' },
+        { ...calls[0], pic_id: guide_item(30).img.original.id }]);
+    assert.equal(gallery.length, 34);
+    assert.deepEqual(notes, []);
+    assert.deepEqual(gallery[0], { source_url: guide_item(1).img.original.waterurl, width: 30, height: 40, visible: false });
+    assert.deepEqual(gallery[1], { source_url: url, visible: true, floor: 7, width: 30, height: 40 });
+    assert.deepEqual(gallery[9], { source_url: guide_item(10).img.original.waterurl, visible: false, pending_floor: 7, width: 30, height: 40 });
+    for (const cap of [1, 10]) {
+        let count = 0;
+        const partial = await collect_gallery(1, '吧', floors, async () => {
+            count++;
+            return { no: 0, data: { pic_amount: 34, pic_list: window(1, 30) } };
+        }, signal, cap);
+        assert.equal(count, Math.min(cap, 2));
+        assert.equal(partial.gallery.length, 30);
+        assert.match(partial.notes.join(''), /30 \/ 34/);
+    }
+    for (const pic_list of [{}, []]) {
+        assert.deepEqual(await collect_gallery(1, '吧', floors, async () => ({ no: 0, data: { pic_amount: 0, pic_list } }), signal),
+            { gallery: [], notes: [] });
+    }
+    const unsafe = guide_item(1);
+    unsafe.img.original.waterurl = 'https://example.org/picture.jpg';
+    await assert.rejects(collect_gallery(1, '吧', floors, async () => ({ no: 0, data: { pic_amount: 1, pic_list: { '#1': unsafe } } }), signal), /允许的域名/);
+    const aborted = new AbortController();
+    await assert.rejects(collect_gallery(1, '吧', floors, async () => { aborted.abort(); return empty_guide; }, aborted.signal), { name: 'AbortError' });
+});
+
+test('gallery request retries anonymous paced GETs and decodes GB18030 and explicit UTF-8', async () => {
+    const { open_http_session } = await import('../src/service/transport');
+    const previous = process.env.TIEBA_COOKIE;
+    process.env.TIEBA_COOKIE = 'BDUSS=fixture';
+    try {
+        const ref = 'https://tieba.baidu.com/p/123';
+        let calls = 0;
+        const client = await open_http_session(signal, async (input, init) => {
+            const url = new URL(String(input));
+            assert.equal(url.pathname, '/photo/bw/picture/guide');
+            assert.equal(url.searchParams.get('kw'), '中文');
+            assert.equal(init?.method, 'GET');
+            const headers = new Headers(init?.headers);
+            assert.equal(headers.get('cookie'), null);
+            assert.equal(headers.get('referer'), ref);
+            assert.equal(headers.get('x-requested-with'), 'XMLHttpRequest');
+            calls++;
+            if (calls === 1) { return new Response('', { status: 503 }); }
+            if (calls === 2) { return new Response(Buffer.concat([Buffer.from('{"label":"'), Buffer.from('d6d0cec4', 'hex'), Buffer.from('"}')])); }
+            return new Response('{"label":"中文"}', { headers: { 'content-type': 'application/json; charset=UTF-8' } });
+        });
+        try {
+            const request = create_gallery_request(client.request, ref, new RequestPacer(0), signal);
+            for (let i = 0; i < 2; i++) { assert.deepEqual(await request({ kw: '中文' }), { label: '中文' }); }
+            assert.equal(calls, 3);
+        } finally { await client.close(); }
+    } finally {
+        if (previous === undefined) { delete process.env.TIEBA_COOKIE; } else { process.env.TIEBA_COOKIE = previous; }
+    }
+});
+
+test('worker recovers slide originals, classifies only matching floor bytes and skips supplemental failures', async t => {
+    const { open_http_session } = await import('../src/service/transport');
+    const previous = process.env.TIEBA_COOKIE;
+    process.env.TIEBA_COOKIE = 'BDUSS=fixture';
+    t.after(() => { if (previous === undefined) { delete process.env.TIEBA_COOKIE; } else { process.env.TIEBA_COOKIE = previous; } });
+    const response = structuredClone(fixtures[0].response);
+    Object.assign(response.page as object, { has_more: 0, total_page: 1 });
+    response.post_list = [];
+    const first = response.first_floor as Record<string, unknown>;
+    const pid = Number(first.id);
+    const items = [guide_item(1, pid + 1), guide_item(2, pid), guide_item(3, pid), guide_item(4, pid), guide_item(5, pid + 1)];
+    const urls = items.map(item => item.img.original.waterurl);
+    const visible = urls[1].replace('tiebapic.baidu.com', 'imgsrc.baidu.com');
+    Object.assign(first, { content: [{ type: 3, origin_src: visible, bsize: '30,40' }], sub_post_number: 0, sub_post_list: { sub_post_list: [] } });
+    const guide = { no: 0, data: { pic_amount: 5, pic_list: Object.fromEntries(items.map((item, i) => ['#' + (i + 1), item])) } };
+    const job = { id: 'gallery', post_id: baseline.id, url: 'https://tieba.baidu.com/p/' + baseline.id,
+        status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' } };
+    for (const mode of ['gallery', 'guide-error', 'all-skipped', 'floor-error']) {
+        const root = await temp_directory(t, 'tieba-gallery-');
+        const calls: string[] = [];
+        const events: string[] = [];
+        const runner = create_runner(undefined, new RequestPacer(0), new RequestPacer(0), sig => open_http_session(sig, async (input, init) => {
+            const url = String(input);
+            if (init?.method === 'POST') { return Response.json(response); }
+            if (new URL(url).pathname === '/photo/bw/picture/guide') {
+                if (mode === 'guide-error') { return new Response('', { status: 403 }); }
+                if (mode === 'all-skipped') { return Response.json({ no: 0, data: { pic_amount: 1, pic_list: { '#1': items[4] } } }); }
+                return Response.json(guide);
+            }
+            calls.push(url);
+            if (url === urls[4] || (mode === 'floor-error' && url === visible)) { return new Response('', { status: 404 }); }
+            if (url === urls[0] && calls.filter(u => u === url).length <= 3) { throw new TypeError('transient'); }
+            return new Response(url === urls[2] ? visible : url, { headers: { 'content-type': 'image/jpeg' } });
+        }));
+        const run = runner(job, root, progress, signal, async (_level, event) => { events.push(event); });
+        if (mode === 'floor-error') { await assert.rejects(run, /第 1 楼.*HTTP 404/); continue; }
+        await run;
+        const files = await read_tar_entries(join(root, 'backup.tar'));
+        const post = JSON.parse(files.get('post.json')?.toString() ?? '') as ExportedPost;
+        const notes = JSON.parse(files.get('report.json')?.toString() ?? '').notes as string[];
+        assert.deepEqual(post.floor_list.map(f => f.index), [1]);
+        assert.equal(post.floor_list[0].comment.content, '<img class="BDE_Image" src="./images/image_1.jpg" width="30" height="40">');
+        if (mode === 'guide-error') {
+            assert.equal(post.gallery, undefined);
+            assert(events.includes('gallery_collection_failed'));
+            assert.match(notes.join(''), /图册采集失败.*403/);
+            continue;
+        }
+        if (mode === 'all-skipped') {
+            assert(!Object.hasOwn(post, 'gallery'));
+            assert(!Object.hasOwn(post.image_map ?? {}, urls[4]));
+            assert(events.includes('gallery_image_skipped'));
+            continue;
+        }
+        assert(post.gallery && post.image_map);
+        assert.deepEqual(post.gallery.map(item => [item.visible, item.floor]), [[false, undefined], [true, 1], [true, 1], [false, undefined]]);
+        assert.equal(calls.filter(u => u === visible).length, 1);
+        assert(!calls.includes(urls[1]));
+        assert.equal(calls.filter(u => u === urls[0]).length, 4);
+        assert.equal(post.gallery[1].image, post.gallery[2].image);
+        assert.equal(post.gallery[1].image, post.image_map[visible]);
+        assert.equal(post.image_map[urls[4]], undefined);
+        assert.equal(files.get('images/' + post.gallery[0].image)?.toString(), urls[0]);
+        assert(files.get('viewer.html')?.includes('图册: 4'));
+        assert.deepEqual([...files.keys()].filter(n => n.startsWith('images/')), [post.floor_list[0].comment.avatar_url,
+            post.gallery[1].image, post.gallery[0].image, post.gallery[3].image].map(n => 'images/' + n));
+        assert(events.includes('gallery_image_skipped'));
+        assert(notes.some(note => note.includes(urls[4]) && note.includes('404')));
     }
 });

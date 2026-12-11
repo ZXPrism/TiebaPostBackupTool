@@ -329,6 +329,10 @@ dialog.manual-dialog::backdrop {
 }
 
 /* --- Focus & buttons --- */
+button, .btn, .icon-btn {
+    -webkit-user-select: none;
+    user-select: none;
+}
 a { color: var(--ink); text-underline-offset: 3px; }
 a:hover { color: var(--accent); }
 input:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visible {

@@ -8,7 +8,21 @@ export interface Post {
     page_cnt: number,
     comment_cnt: number,
     floor_list: Floor[],
+    gallery?: GalleryImage[],
     image_map?: ImageMap, // Mapping of original URLs to new names
+}
+
+export interface GalleryImage {
+    image: string;
+    visible: boolean;
+    floor?: number;
+    width?: number;
+    height?: number;
+}
+
+export interface CollectedGalleryImage extends Omit<GalleryImage, 'image'> {
+    source_url: string;
+    pending_floor?: number;
 }
 
 export interface ExportedPost extends Post {
