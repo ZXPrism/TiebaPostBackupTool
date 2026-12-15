@@ -145,8 +145,10 @@ function emoticon_url(name: string, label: unknown): string {
             return `https://tb2.bdstatic.com/tb/editor/images/${folder}/${name}.gif`;
         }
     }
-    // Tieba's desktop getEmojiImgFromKey defaults an empty key to 呵呵.
-    if (name === '' || name === 'image_emoticon') { return 'https://tb3.bdstatic.com/emoji/image_emoticon@2x.png'; }
+    // Tieba defaults an empty key to 呵呵. The legacy client PNGs for 么么哒 and 假装看不见 return 404.
+    if (name === '' || name === 'image_emoticon' || name === 'image_emoticon102' || name === 'image_emoticon106') {
+        return `https://tb3.bdstatic.com/emoji/${name || 'image_emoticon'}@2x.png`;
+    }
     if (/^image_emoticon\d+$/.test(name)) {
         return `https://gsp0.baidu.com/5aAHeD3nKhI2p27j8IqW0jdnxx1xbK/tb/editor/images/client/${name}.png`;
     }
@@ -538,7 +540,7 @@ function extract_pic_hash(url: string): string | undefined {
 
 export async function collect_gallery(post_id: number, forum_name: string, floor_posts: Collection['floor_posts'],
     request: GalleryRequest, signal: AbortSignal, max_pages = 200) {
-    const slots = new Map<number, CollectedGalleryImage>();
+    const slots = new Map<number, CollectedGalleryImage | null>();
     const notes: string[] = [];
     let highest = 0;
     let cursor = '';
@@ -566,18 +568,23 @@ export async function collect_gallery(post_id: number, forum_name: string, floor
             const id = text(original.id, 'original.id');
             if (!id) { throw new Error('缺少图册原图 ID'); }
             const url = http_url(original.waterurl, 'original.waterurl').href;
-            if (!allowed_url(url)) { throw new Error('图册原图地址不在允许的域名内'); }
+            if (slot > highest) { highest = slot; cursor = id; }
             const match = floor_posts.get(integer(raw.post_id, 'post_id', 1));
             const hash = id.toLowerCase();
             const source = match?.image_urls.find(image => extract_pic_hash(image) === hash);
+            // External slides come only from main-floor content. Count the guide slot for pagination,
+            // without downloading an alternate copy or discarding the other slides.
+            if (!allowed_url(url) || (source && !allowed_url(source))) {
+                slots.set(slot, null);
+                continue;
+            }
             slots.set(slot, { source_url: source ?? url, visible: Boolean(source),
                 ...(match && (source ? { floor: match.floor } : { pending_floor: match.floor })),
                 ...(original.width !== undefined && original.width !== null ? { width: integer(original.width, 'original.width', 1) } : {}),
                 ...(original.height !== undefined && original.height !== null ? { height: integer(original.height, 'original.height', 1) } : {}) });
-            if (slot > highest) { highest = slot; cursor = id; }
         }
         if (highest >= total || highest === previous) { break; }
     }
     if (slots.size && slots.size < total) { notes.push(`图册索引未完整返回，已取得 ${slots.size} / ${total} 张图片`); }
-    return { gallery: [...slots].sort(([a], [b]) => a - b).map(([, item]) => item), notes };
+    return { gallery: [...slots].sort(([a], [b]) => a - b).flatMap(([, item]) => item ?? []), notes };
 }

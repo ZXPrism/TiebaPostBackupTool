@@ -472,6 +472,12 @@ test('Zhang Xiaohe, Xiaoyaoji and tenth anniversary replies use the original GIF
 });
 
 test('legacy client emoji and Baidu player text retain their content', () => {
+    // Nested replies 121878636911 (么么哒) and 121769849162 (假装看不见).
+    for (const id of [102, 106]) {
+        const name = 'image_emoticon' + id;
+        assert(render_api_content([{ type: 2, text: name }]).includes(`src="https://tb3.bdstatic.com/emoji/${name}@2x.png"`));
+    }
+    assert.match(render_api_content([{ type: 2, text: 'image_emoticon100' }]), /client\/image_emoticon100\.png/);
     assert.match(render_api_content([{ type: 2, text: 'image_emoticon51', c: '孤独寂寞冷' }]), /yxj\/yxj_001\.gif/);
     assert.match(render_api_content([{ type: 2, text: 'image_emoticon53', c: '可怜没人爱' }]), /yxj\/yxj_003\.gif/);
     assert.match(render_api_content([{ type: 2, text: 'image_emoticon53', c: '其他' }]), /client\/image_emoticon53\.png/);
@@ -925,6 +931,47 @@ test('verified unavailable original produces a complete job with a note in the a
         assert.equal(report.notes.length, 1);
         assert(report.notes[0].includes(source.web_image_url));
     } finally { await queue.close(); }
+});
+
+test('external images stay out of downloads and TAR files, and only main floors add gallery slides', async t => {
+    // Thread 1792366854, floor 86. The original is outside the backup service's allowed hosts.
+    const url = 'http://cdn.planetminecraft.com/files/resource_media/screenshot/1233/2012-08-17_135757_3286553.jpg';
+    const external = { type: 3, origin_src: url, bsize: '560,350' };
+    const local = 'https://tiebapic.baidu.com/forum/example.png';
+    const response = structuredClone(fixtures[0].response);
+    Object.assign(response.page as object, { has_more: 0, total_page: 1 });
+    response.post_list = [];
+    const floor = response.first_floor as Record<string, unknown>;
+    floor.content = [external, { type: 0, text: '华丽的喷泉君' }, { ...external, origin_src: local }];
+    floor.sub_post_number = 1;
+    floor.sub_post_list = { sub_post_list: [{ id: 987, time: floor.time, author_id: floor.author_id,
+        content: [{ ...external, origin_src: '//i.imgur.com/a.png?a=1&b=2' }] }] };
+    const context = {
+        close: async () => undefined,
+        request: { get: empty_gallery_get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
+    } as unknown as HttpSession;
+    const root = await temp_directory(t, 'tieba-external-');
+    const downloads: string[] = [];
+    const runner = create_runner(async function* (_, source) {
+        downloads.push(source);
+        yield Buffer.from(source);
+    }, new RequestPacer(0), new RequestPacer(0), async () => context);
+    await runner({ id: 'external', post_id: baseline.id, url: 'https://tieba.baidu.com/p/' + baseline.id,
+        status: 'running', created_at: '', updated_at: '', progress: { stage: '' } }, root, progress, signal);
+    const files = await read_tar_entries(join(root, 'backup.tar'));
+    const post = JSON.parse(files.get('post.json')?.toString() ?? '') as ExportedPost;
+    assert(downloads.includes(local));
+    assert(downloads.every(source => /^https:\/\/(tiebapic\.baidu\.com|gss0\.bdstatic\.com)\//.test(source)));
+    assert(post.image_map);
+    assert.deepEqual(new Set(Object.keys(post.image_map)), new Set(downloads));
+    assert.equal([...files.keys()].filter(name => name.startsWith('images/')).length, downloads.length);
+    const first = post.floor_list[0];
+    assert(first.comment.content.includes(`data-external-url="${url}"`));
+    assert.match(first.comment.content, /<br>华丽的喷泉君<br>.*src="\.\/images\/image_1\.png"/);
+    assert(first.sub_comment_list?.[0].content.includes('data-external-url="https://i.imgur.com/a.png?a=1&amp;b=2"'));
+    assert.deepEqual(post.gallery, [{ external_url: url, visible: true, floor: 1 }]);
+    assert(files.get('viewer.html')?.includes('图册: 1'));
+    assert.deepEqual(compare_posts(post, post, true), []);
 });
 
 test('recorded empty floor completes a backup and writes its exact location to the task log', async t => {
@@ -1867,11 +1914,23 @@ test('gallery guide sorts numeric slots, follows overlapping cursors, and matche
         assert.deepEqual(await collect_gallery(1, '吧', floors, async () => ({ no: 0, data: { pic_amount: 0, pic_list } }), signal),
             { gallery: [], notes: [] });
     }
-    const unsafe = guide_item(1);
-    unsafe.img.original.waterurl = 'https://example.org/picture.jpg';
-    await assert.rejects(collect_gallery(1, '吧', floors, async () => ({ no: 0, data: { pic_amount: 1, pic_list: { '#1': unsafe } } }), signal), /允许的域名/);
     const aborted = new AbortController();
     await assert.rejects(collect_gallery(1, '吧', floors, async () => { aborted.abort(); return empty_guide; }, aborted.signal), { name: 'AbortError' });
+});
+
+test('external images keep their main-floor position without replacing other guide slides or downloading duplicates', async () => {
+    const external = guide_item(2);
+    const url = 'https://example.org/' + external.img.original.id + '.png';
+    const untrusted = guide_item(4);
+    untrusted.img.original.waterurl = 'https://example.org/other.jpg';
+    const floors = new Map([[91, { floor: 7, image_urls: [url] }], [92, { floor: 8, image_urls: [] }]]);
+    const pic_list = { '#1': guide_item(1, 90), '#2': external, '#3': guide_item(3, 92), '#4': untrusted };
+    const { gallery, notes } = await collect_gallery(1, '吧', floors, async () => ({ no: 0, data: { pic_amount: 4, pic_list } }), signal);
+    assert.deepEqual(notes, []);
+    const content = render_api_content([{ type: 3, origin_src: url, bsize: '100,80' }]);
+    const post = finalize_post(baseline, [{ index: 7, comment: { author: '甲', date: '', content } }], undefined, gallery);
+    assert.deepEqual(Object.keys(post.image_map ?? {}), [guide_item(1).img.original.waterurl, guide_item(3).img.original.waterurl]);
+    assert.deepEqual(post.gallery?.map(item => item.external_url ?? item.image), ['image_1.jpg', url, 'image_2.jpg']);
 });
 
 test('gallery request retries anonymous paced GETs and decodes GB18030 and explicit UTF-8', async () => {

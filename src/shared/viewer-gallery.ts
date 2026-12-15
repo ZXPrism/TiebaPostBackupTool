@@ -1,4 +1,5 @@
 import type { GalleryImage } from './types';
+import type { ExternalImage } from './viewer-external';
 import { element, find, safe_image_name } from './viewer-dom';
 
 export function gallery_dialog(previous: string, next: string) {
@@ -25,7 +26,8 @@ export function gallery_dialog(previous: string, next: string) {
 }
 
 export function setup_gallery(container: HTMLElement, items: GalleryImage[],
-    bind_image: (image: HTMLImageElement, name: string) => void, cleanup: () => void, locate: (floor: number) => void) {
+    bind_image: (image: HTMLImageElement, name: string) => void, external: ExternalImage,
+    cleanup: () => void, locate: (floor: number) => void) {
     const dialog = find<HTMLDialogElement>(container, '.gallery-dialog');
     const rail = find(container, '.rail-gallery');
     const grid_wrap = find(dialog, '.gallery-grid-wrap');
@@ -46,11 +48,13 @@ export function setup_gallery(container: HTMLElement, items: GalleryImage[],
     let index = 0;
 
     function picture(i: number, thumbnail: boolean) {
+        const item = items[i];
+        if (item.external_url !== undefined) { return external(item.external_url, thumbnail); }
         const img = document.createElement('img');
         img.alt = `图片 #${i + 1}`;
         img.loading = thumbnail ? 'lazy' : 'eager';
         img.decoding = 'async';
-        if (safe_image_name(items[i].image)) { bind_image(img, items[i].image); }
+        if (safe_image_name(item.image)) { bind_image(img, item.image); }
         return img;
     }
 
@@ -97,9 +101,7 @@ export function setup_gallery(container: HTMLElement, items: GalleryImage[],
         stage.hidden = false;
         viewport.classList.remove('actual-size');
         zoom.setAttribute('aria-pressed', 'false');
-        const img = picture(i, false);
-        img.onclick = toggle_zoom;
-        viewport.replaceChildren(img);
+        viewport.replaceChildren(picture(i, false));
         viewport.scrollTo(0, 0);
         prev_slide.disabled = i === 0;
         next_slide.disabled = i + 1 === items.length;
@@ -140,6 +142,7 @@ export function setup_gallery(container: HTMLElement, items: GalleryImage[],
         if (event.key === 'ArrowRight') { event.preventDefault(); next_slide.click(); }
     };
     zoom.onclick = toggle_zoom;
+    viewport.onclick = event => { if (event.target instanceof HTMLImageElement) { toggle_zoom(); } };
     back.onclick = () => {
         show_grid(Math.floor(index / page_size));
         (grid.children[index % page_size] as HTMLButtonElement).focus();

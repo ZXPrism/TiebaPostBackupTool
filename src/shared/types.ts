@@ -12,15 +12,23 @@ export interface Post {
     image_map?: ImageMap, // Mapping of original URLs to new names
 }
 
-export interface GalleryImage {
-    image: string;
+interface GalleryMetadata {
     visible: boolean;
     floor?: number;
     width?: number;
     height?: number;
 }
 
-export interface CollectedGalleryImage extends Omit<GalleryImage, 'image'> {
+export interface ExternalGalleryImage extends GalleryMetadata {
+    external_url: string;
+    image?: never;
+    visible: true;
+    floor: number;
+}
+
+export type GalleryImage = (GalleryMetadata & { image: string; external_url?: never }) | ExternalGalleryImage;
+
+export interface CollectedGalleryImage extends GalleryMetadata {
     source_url: string;
     pending_floor?: number;
 }

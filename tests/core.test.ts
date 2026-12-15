@@ -126,7 +126,8 @@ test('offline viewer renders archive filenames, isolates new tabs and displays r
     const comment = { author: '作者', date: '', homepage_url: profile, avatar_url: 'album/avatar.png',
         content: '<a href="https://example.org/" target="_blank" rel="opener">正文</a><a href="https://example.org/">提及</a>'
             + '<img src="./images/frame-1_v2.png"><img src="./images/album/frame.png"><img src="./images/frame%20two.png"><img src="./images/..">' };
-    const reply = { ...comment, content: '', reply_to_author: '作者', reply_to_homepage_url: profile, avatar_url: 'face.jpg' };
+    const reply = { ...comment, content: '<img data-external-url="https://example.org/post.jpg"><img data-external-url="javascript:alert(1)">',
+        reply_to_author: '作者', reply_to_homepage_url: profile, avatar_url: 'face.jpg' };
     const html = create_viewer_html({ ...baseline, floor_list: [
         { index: 1, comment, sub_comment_list: [reply] },
         { index: 2, comment: { ...comment, avatar_url: 'owner.png', content: '' }, sub_comment_list: [{ ...reply, avatar_url: '%20.jpg' }] },
@@ -141,6 +142,8 @@ test('offline viewer renders archive filenames, isolates new tabs and displays r
     }
     assert.deepEqual(Array.from(rendered.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g), match => match[1]),
         ['./images/frame-1_v2.png', './images/face.jpg', './images/owner.png']);
+    assert.equal(rendered.match(/<button\b[^>]*class="external-load"[^>]*>加载图片<\/button>/g)?.length, 2);
+    assert.doesNotMatch(rendered, /javascript:alert/);
     assert.match(rendered, /<a href="https:\/\/example\.org\/" target="_blank" rel="noopener noreferrer">正文<\/a>/);
     assert.match(rendered, /<a href="https:\/\/example\.org\/">提及<\/a>/);
     for (const [tag] of rendered.matchAll(/<a\b[^>]*target="_blank"[^>]*>/g)) { assert.match(tag, /rel="noopener noreferrer"/); }
@@ -805,11 +808,14 @@ test('TAR gallery metadata validates filenames, visibility, floor numbers and di
         return open_tar_archive(new File([await readFile(path)], 'backup.tar'));
     }
     const item = { image: 'first.jpg', visible: true, floor: 7, width: 25, height: 80 };
-    for (const gallery of [undefined, [], [item], [{ image: 'hidden.jpg', visible: false }]]) {
+    const external = { external_url: 'http://cdn.planetminecraft.com/image.jpg', visible: true, floor: 86 };
+    for (const gallery of [undefined, [], [item], [item, external], [{ image: 'hidden.jpg', visible: false }]]) {
         assert.deepEqual((await open(gallery)).post.gallery, gallery);
     }
     for (const gallery of [null, {}, [null], [{ ...item, image: '../bad.svg' }], [{ ...item, visible: 0 }],
-        [{ ...item, floor: '7' }], [{ ...item, width: -1 }], [{ ...item, height: 2.5 }]]) {
+        [{ ...item, floor: '7' }], [{ ...item, width: -1 }], [{ ...item, height: 2.5 }],
+        [{ ...item, ...external }], [{ ...external, visible: false }], [{ ...external, floor: undefined }],
+        [{ ...external, external_url: 'javascript:alert(1)' }], [{ ...external, external_url: 'https://user:pw@example.org/' }]]) {
         await assert.rejects(open(gallery), /数据格式/);
     }
 });

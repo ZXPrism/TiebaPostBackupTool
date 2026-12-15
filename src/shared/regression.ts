@@ -126,6 +126,7 @@ function canonicalize(post: Post, normalize_images: boolean): unknown {
         }
     }
     for (const item of copy.gallery ?? []) {
+        if (item.external_url !== undefined) { continue; }
         const url = reverse.get(item.image);
         if (!url) { throw new Error(`缺少图片映射: ${item.image}`); }
         item.image = url;

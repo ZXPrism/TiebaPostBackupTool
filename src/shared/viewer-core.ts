@@ -1,4 +1,5 @@
 import { element, find, safe_image_name } from './viewer-dom';
+import { external_images, type ExternalImage } from './viewer-external';
 import { gallery_dialog, setup_gallery } from './viewer-gallery';
 import type { Comment, ExportedPost } from './types';
 import { escape_html, reply_prefix } from './html';
@@ -110,7 +111,7 @@ function link(label: string, href: string, class_name: string) {
 // Parse in an inert template. Only construct elements and attributes used for reading.
 const allowed_tags = new Set('a img br p div span b strong i em u s del blockquote pre code ul ol li sub sup hr'.split(' '));
 const omitted_tags = new Set('script style template iframe object embed form textarea title noscript'.split(' '));
-function safe_content(html: string, bind: ViewerOptions['bind_image']) {
+function safe_content(html: string, bind: ViewerOptions['bind_image'], external: ExternalImage) {
     const template = document.createElement('template');
     template.innerHTML = html;
     const body = element('div', 'content');
@@ -120,6 +121,10 @@ function safe_content(html: string, bind: ViewerOptions['bind_image']) {
         const from = source as Element;
         const tag = from.localName;
         if (from.namespaceURI !== 'http://www.w3.org/1999/xhtml' || omitted_tags.has(tag)) { return; }
+        if (tag === 'img' && from.hasAttribute('data-external-url')) {
+            parent.append(external(from.getAttribute('data-external-url') ?? ''));
+            return;
+        }
         let target = parent;
         if (allowed_tags.has(tag)) {
             target = document.createElement(tag);
@@ -169,9 +174,9 @@ function author_line(comment: ViewerComment, reply: boolean, bind: ViewerOptions
     return line;
 }
 
-function render_reply(comment: ViewerComment, bind: ViewerOptions['bind_image']) {
+function render_reply(comment: ViewerComment, bind: ViewerOptions['bind_image'], external: ExternalImage) {
     const reply = element('div', 'sub-comment');
-    reply.append(author_line(comment, true, bind), safe_content(comment.content ?? '', bind));
+    reply.append(author_line(comment, true, bind), safe_content(comment.content ?? '', bind, external));
     if (comment.reply_to_author) {
         const to = element('div', 'reply-to', '回复 ');
         to.append(comment.reply_to_homepage_url ? link(comment.reply_to_author, comment.reply_to_homepage_url, '') : comment.reply_to_author);
@@ -182,6 +187,7 @@ function render_reply(comment: ViewerComment, bind: ViewerOptions['bind_image'])
 
 export function hydrate_viewer(container: HTMLElement, data: ReturnType<typeof prepare_viewer_post>, options: ViewerOptions) {
     const content = find(container, '#content');
+    const external = external_images(container);
     const rail = find(container, '.viewer-rail-wrap');
     let open: { pop: HTMLElement; close(): void; toggle: HTMLButtonElement } | undefined;
 
@@ -246,7 +252,8 @@ export function hydrate_viewer(container: HTMLElement, data: ReturnType<typeof p
         if (floor.index !== undefined) { wrapper.dataset.floor = String(floor.index); }
         const byline = element('div', 'author-line');
         byline.append(author_line(floor.comment, false, options.bind_image));
-        wrapper.append(element('div', 'floor-index', `${floor.index ?? ''}楼`), byline, safe_content(floor.comment.content ?? '', options.bind_image));
+        wrapper.append(element('div', 'floor-index', `${floor.index ?? ''}楼`), byline,
+            safe_content(floor.comment.content ?? '', options.bind_image, external));
         const replies = floor.sub_comment_list ?? [];
         if (replies.length) {
             const section = element('div', 'sub-comments');
@@ -255,7 +262,7 @@ export function hydrate_viewer(container: HTMLElement, data: ReturnType<typeof p
             let update: ReturnType<typeof pager> | undefined;
             function show(page: number) {
                 const start = (page - 1) * 10;
-                list.replaceChildren(...replies.slice(start, start + 10).map(c => render_reply(c, options.bind_image)));
+                list.replaceChildren(...replies.slice(start, start + 10).map(c => render_reply(c, options.bind_image, external)));
                 update?.(page, count, ` · 共 ${replies.length} 条`);
             }
             if (count > 1) {
@@ -297,7 +304,7 @@ export function hydrate_viewer(container: HTMLElement, data: ReturnType<typeof p
     find(rail, '.rail-top').onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
     find(rail, '.rail-theme').onclick = () => options.on_theme_toggle?.();
     if (data.gallery?.length) {
-        setup_gallery(container, data.gallery, options.bind_image, () => options.on_page_cleanup?.(container), floor => {
+        setup_gallery(container, data.gallery, options.bind_image, external, () => options.on_page_cleanup?.(container), floor => {
             const index = data.floor_list.findIndex(item => item.index === floor);
             if (index < 0) { return; }
             owner.setAttribute('aria-pressed', 'false');

@@ -1,4 +1,5 @@
 import { safe_image_name } from '../../shared/viewer-dom';
+import { external_image_url } from '../../shared/resource-url';
 import type { ViewerPost } from '../../shared/viewer-core';
 
 interface Entry { offset: number; size: number }
@@ -76,7 +77,9 @@ function valid_post(value: unknown): value is ViewerPost {
         && ['tieba_name', 'tieba_url', 'backup_date'].every(key => value[key] === undefined || typeof value[key] === 'string')
         && (value.comment_cnt === undefined || Number.isSafeInteger(value.comment_cnt))
         && (value.gallery === undefined || (Array.isArray(value.gallery) && value.gallery.every(item =>
-            record(item) && safe_image_name(item.image) && typeof item.visible === 'boolean'
+            record(item) && typeof item.visible === 'boolean'
+            && (item.external_url === undefined ? safe_image_name(item.image)
+                : item.image === undefined && item.visible && item.floor !== undefined && external_image_url(item.external_url))
             && ['floor', 'width', 'height'].every(key => item[key] === undefined
                 || (typeof item[key] === 'number' && Number.isSafeInteger(item[key]) && item[key] > 0)))))
         && Array.isArray(value.floor_list) && value.floor_list.every(floor => record(floor)

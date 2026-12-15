@@ -1,5 +1,6 @@
-import { Post, ImageMap, Floor, Comment, GalleryImage, CollectedGalleryImage } from './types';
-import { decode_html } from './html';
+import type { Post, ImageMap, Floor, GalleryImage, ExternalGalleryImage, CollectedGalleryImage } from './types';
+import { decode_html, escape_html } from './html';
+import { allowed_url, external_image_url } from './resource-url';
 
 export class ImageHandler {
     private image_map: ImageMap = {};
@@ -7,49 +8,64 @@ export class ImageHandler {
     public readonly avatar_only_urls = new Set<string>();
     public readonly gallery_only_urls = new Set<string>();
     private readonly pending_gallery_floors = new Map<GalleryImage, number>();
-    /**
-     * Extract all image URLs from post content and avatars.
-     * Returns mapped image URLs.
-     */
-    public process_images(post_html: string, avatar_urls: string[], gallery_urls: string[] = []): ImageMap {
+
+    /** Map body images first, then avatars and supplemental gallery entries, in reading order. */
+    public process_images(floors: Floor[], guide: CollectedGalleryImage[]): Pick<Post, 'image_map' | 'gallery'> {
         this.image_map = {};
         this.image_counter = 1;
         this.avatar_only_urls.clear();
         this.gallery_only_urls.clear();
         this.pending_gallery_floors.clear();
 
-        // Extract images from content
-        const img_tags = post_html.match(/<img[^>]+>/g) || [];
-        img_tags.forEach(img_tag => {
-            const src_match = img_tag.match(/src=["']([^"']+)["']/);
-            if (src_match) {
-                this._add_to_image_map(decode_html(src_match[1]));
-            }
-        });
-
-        // Add avatar URLs
-        avatar_urls.forEach(url => {
-            if (url && !this.image_map[url]) {
-                this.avatar_only_urls.add(url);
-                this._add_to_image_map(url);
-            }
-        });
-
-        for (const url of gallery_urls) {
-            if (!this.image_map[url]) {
-                this.gallery_only_urls.add(url);
-                this._add_to_image_map(url);
+        const external: ExternalGalleryImage[] = [];
+        for (const floor of floors) {
+            for (const comment of [floor.comment, ...(floor.sub_comment_list ?? [])]) {
+                // Only rewrite image attributes. A URL in ordinary text or a link stays untouched.
+                comment.content = comment.content.replace(/(<img\b[^>]*?\s)src=["']([^"']+)["']/g, (_match, prefix, source: string) => {
+                    const url = decode_html(source);
+                    if (!allowed_url(url)) {
+                        const address = external_image_url(url);
+                        if (!address) { throw new Error(`第 ${floor.index} 楼的图片地址无效`); }
+                        if (comment === floor.comment) {
+                            external.push({ external_url: address.href, visible: true, floor: floor.index });
+                        }
+                        return `${prefix}data-external-url="${escape_html(address.href)}" alt="[外站图片]"`;
+                    }
+                    this._add_to_image_map(url);
+                    return `${prefix}src="./images/${this.image_map[url]}"`;
+                });
             }
         }
-        return this.image_map;
-    }
+        for (const floor of floors) {
+            for (const comment of [floor.comment, ...(floor.sub_comment_list ?? [])]) {
+                const url = comment.avatar_url;
+                if (!url) { continue; }
+                if (!this.image_map[url]) {
+                    this.avatar_only_urls.add(url);
+                    this._add_to_image_map(url);
+                }
+                comment.avatar_url = this.image_map[url];
+            }
+        }
 
-    public replace_gallery_urls(gallery: CollectedGalleryImage[]): GalleryImage[] {
-        return gallery.map(({ source_url, pending_floor, ...metadata }) => {
+        // Keep the guide's order, including hidden slides, and insert external images by floor.
+        const gallery: GalleryImage[] = [];
+        let next = 0;
+        for (const { source_url, pending_floor, ...metadata } of guide) {
+            const floor = metadata.floor ?? pending_floor;
+            while (floor !== undefined && next < external.length && external[next].floor < floor) {
+                gallery.push(external[next++]);
+            }
+            if (!this.image_map[source_url]) {
+                this.gallery_only_urls.add(source_url);
+                this._add_to_image_map(source_url);
+            }
             const item = { ...metadata, image: this.image_map[source_url] };
             if (pending_floor !== undefined) { this.pending_gallery_floors.set(item, pending_floor); }
-            return item;
-        });
+            gallery.push(item);
+        }
+        while (next < external.length) { gallery.push(external[next++]); }
+        return { image_map: this.image_map, ...(gallery.length ? { gallery } : {}) };
     }
 
     public resolve_gallery_visibility(post: Post): void {
@@ -84,41 +100,6 @@ export class ImageHandler {
         if (match) { return match[1]; }
         return url.includes('static.tieba.baidu.com') ? 'png' : 'jpg';
     }
-
-    /**
-     * Replace image URLs in HTML content with new names.
-     */
-    public replace_image_urls(html_content: string): string {
-        return html_content.replace(/src=["']([^"']+)["']/g, (match, url: string) => {
-            const new_name = this.image_map[decode_html(url)];
-            if (new_name) {
-                return `src="./images/${new_name}"`;
-            }
-            return match;
-        });
-    }
-
-    /**
-     * Replace avatar URLs in floor list with mapped filenames.
-     */
-    public replace_avatar_urls(floor_list: Floor[]): void {
-        floor_list.forEach(floor => {
-            // Replace main comment avatar URL
-            if (floor.comment.avatar_url && this.image_map[floor.comment.avatar_url]) {
-                floor.comment.avatar_url = this.image_map[floor.comment.avatar_url];
-            }
-
-            // Replace sub-comment avatar URLs
-            if (floor.sub_comment_list) {
-                floor.sub_comment_list.forEach((sub: Comment) => {
-                    if (sub.avatar_url && this.image_map[sub.avatar_url]) {
-                        sub.avatar_url = this.image_map[sub.avatar_url];
-                    }
-                });
-            }
-        });
-    }
-
 }
 
 /** Remap downloaded images and record their final filenames in first-use order. */
@@ -149,6 +130,7 @@ export function remap_image_names(post: Post, aliases: ReadonlyMap<string, strin
     }
     if (post.gallery) {
         post.gallery = post.gallery.filter(item => {
+            if (item.external_url !== undefined) { return true; }
             const target = aliases.get(item.image);
             if (target === null) { return false; }
             item.image = target ?? item.image;
