@@ -808,7 +808,8 @@ test('TAR gallery metadata validates filenames, visibility, floor numbers and di
         return open_tar_archive(new File([await readFile(path)], 'backup.tar'));
     }
     const item = { image: 'first.jpg', visible: true, floor: 7, width: 25, height: 80 };
-    const external = { external_url: 'http://cdn.planetminecraft.com/image.jpg', visible: true, floor: 86 };
+    const fixture = JSON.parse(await readFile('tests/regression/api-external-image.json', 'utf8'));
+    const external = { external_url: fixture.content[0].origin_src, visible: true, floor: fixture.floor };
     for (const gallery of [undefined, [], [item], [item, external], [{ image: 'hidden.jpg', visible: false }]]) {
         assert.deepEqual((await open(gallery)).post.gallery, gallery);
     }

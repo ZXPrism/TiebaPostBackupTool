@@ -1,0 +1,16 @@
+{
+  "deleted": {
+    "thread_id": 1504603808,
+    "response": {
+      "error_code": 4,
+      "error_msg": "贴子可能已被删除"
+    }
+  },
+  "hidden": {
+    "thread_id": 9030578433,
+    "response": {
+      "error_code": 350008,
+      "error_msg": "该贴已被删除，请浏览其他贴子"
+    }
+  }
+}

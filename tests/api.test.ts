@@ -93,12 +93,13 @@ test('zero-ID guests retain the display name supplied for their floor or reply',
     const first_page = records[0].response, second_page = records[1].response;
     const first = first_page.first_floor as Record<string, unknown>;
     const second = (second_page.post_list as Record<string, unknown>[])[0];
-    const guest = { id: 0, name_show: '192.0.2.*', portrait: 'unused-guest-token', ip_address: 'unused' };
+    const { first_floor, user } = JSON.parse(await readFile('tests/regression/api-guest.json', 'utf8'));
+    const guest = { ...user, portrait: 'unused-guest-token', ip_address: 'unused' };
     const other = { id: '0', name: '198.51.100.*' };
     (first_page.user_list as unknown[]).push(guest);
     (second_page.user_list as unknown[]).push(other);
-    first.author_id = '0';
-    second.author_id = 0;
+    Object.assign(first, first_floor);
+    second.author_id = '0';
     first.sub_post_number = 1;
     first.sub_post_list = { sub_post_list: [{ id: 12345, author_id: 0, author: other, time: first.time, content: [] }] };
     const nested = records[2].response.data as Record<string, unknown>;
@@ -209,12 +210,11 @@ test('empty and unnumbered emoticon keys share Tieba’s default smiley in offli
     const url = 'https://tb3.bdstatic.com/emoji/image_emoticon@2x.png';
     const html = `<img class="BDE_Smiley" width="30" height="30" changedsize="false" src="${url}">`;
     assert.equal(render_api_content(content), html);
-    // Verified on Tieba at 1792366854#23714891590 and 1530982369#19675814313.
-    const empty = { type: 2, text: '', c: '' };
-    assert.equal(render_api_content([{ type: 0, text: '把裙子去掉' }, empty]), '把裙子去掉' + html);
+    const { standalone, inline } = JSON.parse(await readFile('tests/regression/api-empty-emoticons.json', 'utf8'));
+    assert.equal(render_api_content(inline.content), '把裙子去掉' + html);
     assert.throws(() => render_api_content([{ type: 2, c: '' }]), /content\.text/);
     const records = structuredClone(fixtures);
-    (records[0].response.first_floor as Record<string, unknown>).content = [empty];
+    (records[0].response.first_floor as Record<string, unknown>).content = standalone.content;
     const nested = records[2].response.data as Record<string, unknown>;
     (nested.post_list as Record<string, unknown>[])[0].content = content;
     const result = await collect_api(baseline.id, replay(records).request, progress, signal);
@@ -428,15 +428,15 @@ test('image downloads use the original URL and each escaped image src resolves t
     assert.equal(comment.content, html.replaceAll(src, 'src="./images/image_1.png"'));
 });
 
-test('legacy scheme-relative original images resolve to HTTPS directly and through the Tieba proxy', () => {
-    // Thread 4405482138, floor 65, reply 103171356375.
-    const original = '//tb2.bdstatic.com/tb/editor/images/face/i_f25.png?t=20140803';
-    const image = { type: 3, bsize: '30,30' };
-    const expected = `<img class="BDE_Image" src="https:${original}" width="30" height="30">`;
-    assert.equal(render_api_content([{ ...image, origin_src: original }]), expected);
-    assert.equal(render_api_content([{ ...image, big_cdn_src: `//c.tieba.baidu.com/c/p/img?src=${original}&first_gif=0` }]), expected);
+test('legacy scheme-relative original images resolve to HTTPS directly and through the Tieba proxy', async () => {
+    const { content } = JSON.parse(await readFile('tests/regression/api-scheme-relative-image.json', 'utf8'));
+    const image = content[0];
+    const expected = '<img class="BDE_Image" src="https://tb2.bdstatic.com/tb/editor/images/face/i_f25.png?t=20140803" width="30" height="30">';
+    assert.equal(render_api_content(content), expected);
+    const proxy = { ...image, origin_src: undefined, big_cdn_src: image.big_cdn_src.replace('http:', '') };
+    assert.equal(render_api_content([proxy]), expected);
     assert.throws(() => render_api_content([{ ...image, origin_src: '/images/unknown.png' }]));
-    assert.throws(() => render_api_content([{ ...image, big_cdn_src: `//example.com/c/p/img?src=${original}` }]));
+    assert.throws(() => render_api_content([{ ...proxy, big_cdn_src: `//example.com/c/p/img?src=${image.origin_src}` }]));
 });
 
 test('recorded meme image preserves the body source and dimensions in floors and nested replies', async () => {
@@ -461,28 +461,38 @@ test('recorded meme image preserves the body source and dimensions in floors and
     assert.equal(post.floor_list.find(f => f.index === 21)?.sub_comment_list?.[0].content, expected);
 });
 
-test('Zhang Xiaohe, Xiaoyaoji and tenth anniversary replies use the original GIF packs', () => {
-    for (const [name, folder] of [['zxh_008', 'pczxh'], ['xyj_030', 'xyj'], ['zxh_050', 'pczxh'], ['xyj_050', 'xyj'], ['10th_006', '10th'], ['10th_012', '10th']]) {
+test('recorded floor and nested emoticons use the correct GIF or PNG in the offline backup', async () => {
+    const cases = JSON.parse(await readFile('tests/regression/api-reply-emoticons.json', 'utf8'));
+    for (const { floor, content, image_url, post_id, reply_id } of cases) {
+        const location = String(reply_id ?? post_id);
+        const html = `<img class="BDE_Smiley" width="30" height="30" changedsize="false" src="${image_url}">`;
+        const comment = { author: 'fixture', date: '', content: render_api_content(content) };
+        assert.equal(comment.content, html, location);
+        const entry = reply_id
+            ? { index: floor, comment: { ...comment, content: '正文' }, sub_comment_list: [comment] }
+            : { index: floor, comment };
+        const post = finalize_post(baseline, [entry]);
+        const file = image_url.endsWith('.gif') ? 'image_1.gif' : 'image_1.png';
+        assert.deepEqual(post.image_map, { [image_url]: file }, location);
+        assert.equal(comment.content, html.replace(image_url, './images/' + file), location);
+    }
+});
+
+test('legacy emoticon packs enforce their bounds and client aliases require matching labels', () => {
+    for (const [name, folder] of [['zxh_050', 'pczxh'], ['xyj_050', 'xyj'], ['10th_012', '10th']]) {
         const html = render_api_content([{ type: 2, text: name }]);
         assert(html.includes(`src="https://tb2.bdstatic.com/tb/editor/images/${folder}/${name}.gif"`));
     }
     for (const name of ['zxh_000', 'zxh_051', 'xyj_00', 'xyj_051', '10th_013']) {
         assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
     }
+    assert.match(render_api_content([{ type: 2, text: 'image_emoticon100' }]), /client\/image_emoticon100\.png/);
+    assert.match(render_api_content([{ type: 2, text: 'image_emoticon53', c: '其他' }]), /client\/image_emoticon53\.png/);
 });
 
-test('legacy client emoji and Baidu player text retain their content', () => {
-    // Nested replies 121878636911 (么么哒) and 121769849162 (假装看不见).
-    for (const id of [102, 106]) {
-        const name = 'image_emoticon' + id;
-        assert(render_api_content([{ type: 2, text: name }]).includes(`src="https://tb3.bdstatic.com/emoji/${name}@2x.png"`));
-    }
-    assert.match(render_api_content([{ type: 2, text: 'image_emoticon100' }]), /client\/image_emoticon100\.png/);
-    assert.match(render_api_content([{ type: 2, text: 'image_emoticon51', c: '孤独寂寞冷' }]), /yxj\/yxj_001\.gif/);
-    assert.match(render_api_content([{ type: 2, text: 'image_emoticon53', c: '可怜没人爱' }]), /yxj\/yxj_003\.gif/);
-    assert.match(render_api_content([{ type: 2, text: 'image_emoticon53', c: '其他' }]), /client\/image_emoticon53\.png/);
-    assert.equal(render_api_content([{ type: 8, link: 'bdhd://莫背后说闲话，死人会笑，棺材会跳。' }]),
-        'bdhd://莫背后说闲话，死人会笑，棺材会跳。');
+test('recorded Baidu player links retain the displayed text', async () => {
+    const { content } = JSON.parse(await readFile('tests/regression/api-bdhd-link.json', 'utf8'));
+    assert.equal(render_api_content(content), 'bdhd://莫背后说闲话，死人会笑，棺材会跳。');
     assert.equal(render_api_content([{ type: 8, link: 'bdhd://<a>' }]), 'bdhd://&lt;a&gt;');
     assert.throws(() => render_api_content([{ type: 8, link: 'javascript:test' }]), /type=8/);
 });
@@ -599,12 +609,10 @@ test('recorded search keywords retain only text and order in floors and nested r
         '<a href="https://tieba.baidu.com/" target="_blank">原有链接</a>');
 });
 
-test('type 27 reader items keep their inline text as displayed by legacy Tieba', () => {
-    // Opening floor of 9102506664.
-    const item = { type: 27, link_type: 6, text: '三国杀',
-        link: 'tiebaclient://swan/Lfi6Kbvh1amhBhGpSVNSCXgoqg7eEi6F/pages/reader/detail?bookid=4356498050' };
-    assert.equal(render_api_content([{ type: 0, text: '基于无名杀提供的平台，我打算以' }, item, { type: 0, text: '的方式，' }]),
-        '基于无名杀提供的平台，我打算以三国杀的方式，');
+test('type 27 reader items keep their inline text as displayed by legacy Tieba', async () => {
+    const { content } = JSON.parse(await readFile('tests/regression/api-reader-link.json', 'utf8'));
+    const item = content[1];
+    assert.equal(render_api_content(content), '基于无名杀提供的平台，我打算以三国杀的方式，推出河坝部分主要人物的武将卡牌，欢迎各位提出建议，或者毛遂自荐。');
     assert.equal(render_api_content([{ ...item, text: '<甲>&乙\n丙' }]), '&lt;甲&gt;&amp;乙<br>丙');
     assert.throws(() => render_api_content([{ ...item, text: null }]), /content.text/);
 });
@@ -626,38 +634,43 @@ test('empty successful cursor response resumes on a numbered page with a verifie
     const first = records[0].response;
     const second = records[1].response;
     const posts = first.post_list as Record<string, unknown>[];
+    const cursor = JSON.parse(await readFile('tests/regression/api-empty-cursor.json', 'utf8'));
+    Object.assign(first.page as object, { current_page: cursor.page });
+    Object.assign(second.page as object, { current_page: cursor.page + 1 });
+    posts[posts.length - 1].id = cursor.last_pid;
     const { request } = replay(records.slice(2));
     for (const missing_anchor of [false, true]) {
         const positions: string[] = [];
         const collect = collect_api(baseline.id, async (path, params) => {
             if (path !== records[0].path) { return request(path, params); }
             positions.push(params.last_pid ?? params.pn);
-            if (params.last_pid) { return { error_code: 0 }; }
+            if (params.last_pid) { return cursor.response; }
             if (positions.length === 1) { return first; }
-            if (params.pn === '1') { return { ...first, post_list: missing_anchor ? posts.slice(0, -1) : posts }; }
+            if (params.pn === String(cursor.page)) { return { ...first, post_list: missing_anchor ? posts.slice(0, -1) : posts }; }
             return second;
         }, progress, signal);
         if (missing_anchor) { await assert.rejects(collect, /未找到衔接回复/); }
         else {
             assert.deepEqual((await collect).floors.map(f => f.index), baseline.floor_list.map(f => f.index));
-            assert.deepEqual(positions, ['1', String(posts.at(-1)?.id), '1', '2']);
+            assert.deepEqual(positions, ['1', String(cursor.last_pid), String(cursor.page), String(cursor.page + 1)]);
         }
     }
 });
 
 test('a zero-reply thread can omit post_list and still preserve its opening floor', async () => {
-    const record = structuredClone(fixtures[0]);
-    const response = record.response;
-    Object.assign(response.page as object, { total_page: 1, has_more: 0 });
-    Object.assign(response.thread as object, { valid_post_num: 1, reply_num: 1 });
-    delete response.post_list;
-    const collect = () => collect_api(baseline.id, replay([record]).request, progress, signal);
+    const record = JSON.parse(await readFile('tests/regression/api-zero-reply.json', 'utf8'));
+    const { response } = record;
+    assert(!Object.hasOwn(response, 'post_list'));
+    // Reuse the baseline author so the recording can omit the unrelated profile.
+    response.user_list = fixtures[0].response.user_list;
+    response.first_floor.author_id = (fixtures[0].response.first_floor as Record<string, unknown>).author_id;
+    const collect = () => collect_api(response.thread.id, replay([record]).request, progress, signal);
     const result = await collect();
     assert.equal(result.metadata.comment_cnt, 0);
     assert.equal(result.metadata.page_cnt, 1);
     assert.equal(result.floors.length, 1);
     assert.equal(result.floors[0].index, 1);
-    assert.equal(result.floors[0].comment.content, baseline.floor_list[0].comment.content);
+    assert.equal(result.floors[0].comment.content, render_api_content(response.first_floor.content));
     assert.equal(result.floors[0].comment.author, baseline.floor_list[0].comment.author);
     assert.equal(result.floors[0].sub_comment_list, undefined);
 
@@ -867,18 +880,26 @@ test('empty floor and reply avatars share a white archive image, while an empty 
     Object.assign(response.page as object, { has_more: 0, total_page: 1 });
     response.post_list = [];
     const floor = response.first_floor as Record<string, unknown>;
+    const avatar = JSON.parse(await readFile('tests/regression/api-empty-avatar.json', 'utf8'));
+    const [author] = response.user_list as { portrait: string }[];
+    author.portrait = avatar.url.split('/').at(-1) + '?t=1';
     const body_image = { type: 20, src: 'https://tiebapic.baidu.com/body.png', bsize: '30,30' };
     floor.content = [body_image];
     floor.sub_post_number = 1;
     floor.sub_post_list = { sub_post_list: [{ id: 12345, author_id: floor.author_id, time: floor.time,
         content: [{ type: 0, text: 'reply' }] }] };
+    const get = async (url: string) => {
+        if (new URL(url).pathname === '/photo/bw/picture/guide') { return empty_gallery_get(url); }
+        const resource = url === avatar.url || url === avatar.url + '?t=1' ? avatar.response
+            : { status: 200, headers: { 'content-type': 'image/png' }, body: 'body image' };
+        return { status: () => resource.status, ok: () => resource.status === 200, headers: () => resource.headers,
+            stream: async function* () { if (resource.body) { yield Buffer.from(resource.body); } }, dispose: async () => undefined };
+    };
     const context = {
         close: async () => undefined,
-        request: { get: empty_gallery_get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
+        request: { get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
     } as unknown as HttpSession;
-    const runner = create_runner(async function* (_context, url) {
-        if (!url.includes('/portrait/item/')) { yield Buffer.from('body image'); }
-    }, new RequestPacer(0), new RequestPacer(0), async () => context);
+    const runner = create_runner(undefined, new RequestPacer(0), new RequestPacer(0), async () => context);
     const job = { id: 'empty-avatar', post_id: baseline.id, url: `https://tieba.baidu.com/p/${baseline.id}`,
         status: 'running' as const, created_at: '', updated_at: '', progress: { stage: '' } };
     const root = await temp_directory(t, 'tieba-empty-avatar-');
@@ -891,7 +912,7 @@ test('empty floor and reply avatars share a white archive image, while an empty 
     assert.equal(opening.sub_comment_list?.[0].avatar_url, placeholder);
     assert(post.image_map);
     const avatars = Object.entries(post.image_map).filter(([, name]) => name === placeholder);
-    assert.equal(avatars.length, 2, 'Floor and reply portrait URLs both point to the same file');
+    assert.deepEqual(new Set(avatars.map(([url]) => url)), new Set([avatar.url, avatar.url + '?t=1']));
     assert.match(files.get('images/' + placeholder)?.toString() ?? '', /<rect width="1" height="1" fill="#fff"/);
     assert.equal(files.get('images/' + post.image_map[body_image.src])?.toString(), 'body image');
     assert.deepEqual([...files.keys()].filter(name => name.startsWith('images/')),
@@ -934,18 +955,19 @@ test('verified unavailable original produces a complete job with a note in the a
 });
 
 test('external images stay out of downloads and TAR files, and only main floors add gallery slides', async t => {
-    // Thread 1792366854, floor 86. The original is outside the backup service's allowed hosts.
-    const url = 'http://cdn.planetminecraft.com/files/resource_media/screenshot/1233/2012-08-17_135757_3286553.jpg';
-    const external = { type: 3, origin_src: url, bsize: '560,350' };
+    const fixture = JSON.parse(await readFile('tests/regression/api-external-image.json', 'utf8'));
+    const url = fixture.content[0].origin_src;
     const local = 'https://tiebapic.baidu.com/forum/example.png';
     const response = structuredClone(fixtures[0].response);
     Object.assign(response.page as object, { has_more: 0, total_page: 1 });
-    response.post_list = [];
-    const floor = response.first_floor as Record<string, unknown>;
-    floor.content = [external, { type: 0, text: '华丽的喷泉君' }, { ...external, origin_src: local }];
-    floor.sub_post_number = 1;
-    floor.sub_post_list = { sub_post_list: [{ id: 987, time: floor.time, author_id: floor.author_id,
-        content: [{ ...external, origin_src: '//i.imgur.com/a.png?a=1&b=2' }] }] };
+    Object.assign(response.thread as object, { id: fixture.thread_id });
+    const opening = response.first_floor as Record<string, unknown>;
+    opening.content = [{ type: 0, text: '正常正文' }];
+    const floor = { id: fixture.post_id, floor: fixture.floor, time: opening.time, author_id: opening.author_id,
+        content: [...fixture.content, { type: 3, bsize: '560,350', origin_src: local }], sub_post_number: 1,
+        sub_post_list: { sub_post_list: [{ id: 987, time: opening.time, author_id: opening.author_id,
+            content: [{ type: 3, bsize: '560,350', origin_src: '//i.imgur.com/a.png?a=1&b=2' }] }] } };
+    response.post_list = [floor];
     const context = {
         close: async () => undefined,
         request: { get: empty_gallery_get, post: async () => ({ status: () => 200, text: async () => JSON.stringify(response), dispose: async () => undefined }) },
@@ -956,7 +978,7 @@ test('external images stay out of downloads and TAR files, and only main floors 
         downloads.push(source);
         yield Buffer.from(source);
     }, new RequestPacer(0), new RequestPacer(0), async () => context);
-    await runner({ id: 'external', post_id: baseline.id, url: 'https://tieba.baidu.com/p/' + baseline.id,
+    await runner({ id: 'external', post_id: fixture.thread_id, url: 'https://tieba.baidu.com/p/' + fixture.thread_id,
         status: 'running', created_at: '', updated_at: '', progress: { stage: '' } }, root, progress, signal);
     const files = await read_tar_entries(join(root, 'backup.tar'));
     const post = JSON.parse(files.get('post.json')?.toString() ?? '') as ExportedPost;
@@ -965,11 +987,12 @@ test('external images stay out of downloads and TAR files, and only main floors 
     assert(post.image_map);
     assert.deepEqual(new Set(Object.keys(post.image_map)), new Set(downloads));
     assert.equal([...files.keys()].filter(name => name.startsWith('images/')).length, downloads.length);
-    const first = post.floor_list[0];
-    assert(first.comment.content.includes(`data-external-url="${url}"`));
-    assert.match(first.comment.content, /<br>华丽的喷泉君<br>.*src="\.\/images\/image_1\.png"/);
-    assert(first.sub_comment_list?.[0].content.includes('data-external-url="https://i.imgur.com/a.png?a=1&amp;b=2"'));
-    assert.deepEqual(post.gallery, [{ external_url: url, visible: true, floor: 1 }]);
+    const archived = post.floor_list.find(f => f.index === fixture.floor);
+    assert(archived);
+    assert(archived.comment.content.includes(`data-external-url="${url}"`));
+    assert.match(archived.comment.content, /<br>\(￣▽￣&quot;\) 华丽的喷泉君<br>.*src="\.\/images\/image_1\.png"/);
+    assert(archived.sub_comment_list?.[0].content.includes('data-external-url="https://i.imgur.com/a.png?a=1&amp;b=2"'));
+    assert.deepEqual(post.gallery, [{ external_url: url, visible: true, floor: fixture.floor }]);
     assert(files.get('viewer.html')?.includes('图册: 1'));
     assert.deepEqual(compare_posts(post, post, true), []);
 });
@@ -1380,11 +1403,14 @@ test('main floors and nested replies both prefer display names and fall back to 
 test('deleted and hidden post failures survive reload and stay distinct from generic failures in public queries', async t => {
     const { create_app } = await import('../src/service/http');
     const root = await temp_directory(t, 'tieba-unavailable-');
+    const cases = JSON.parse(await readFile('tests/regression/api-unavailable-posts.json', 'utf8'));
+    const deleted_id = cases.deleted.thread_id, hidden_id = cases.hidden.thread_id;
     let requests = 0;
     const context: HttpClient = { get: async () => { throw new Error('Unexpected GET'); }, post: async (_url, { form }) => {
         requests++;
-        const error_code = form?.kz === '9030578433' ? '350008' : 4;
-        return { status: () => 200, text: async () => JSON.stringify({ error_code, error_msg: '该贴已被删除，请浏览其他贴子' }),
+        const record = [cases.deleted, cases.hidden].find(item => String(item.thread_id) === form?.kz);
+        assert(record);
+        return { status: () => 200, text: async () => JSON.stringify(record.response),
             dispose: async () => undefined } as HttpResponse;
     } };
     let queue = create_test_queue(root, async job => {
@@ -1392,17 +1418,21 @@ test('deleted and hidden post failures survive reload and stay distinct from gen
         throw new Error('Expected unavailable post');
     });
     await queue.initialize();
-    const deleted = await queue.submit('1234');
-    const hidden = await queue.submit('9030578433');
+    const deleted = await queue.submit(String(deleted_id));
+    const hidden = await queue.submit(String(hidden_id));
     await Promise.all([wait_for_job(deleted), wait_for_job(hidden)]);
     await queue.close();
     assert.equal(requests, 2);
+    // Some responses encode the same code as a string.
+    cases.hidden.response.error_code = String(cases.hidden.response.error_code);
+    const request = create_api_request(context, hidden.url, new RequestPacer(0), signal);
+    await assert.rejects(request('/c/f/pb/page_pc', { kz: String(hidden_id) }), { failure_reason: 'post_hidden' });
     let advance: ((value: Progress) => Promise<void>) | undefined;
     let release_other!: () => void, release_retry!: () => void;
     const hold_other = new Promise<void>(resolve => { release_other = resolve; });
     const hold_retry = new Promise<void>(resolve => { release_retry = resolve; });
     queue = create_test_queue(root, async (job, _directory, progress) => {
-        if (job.post_id === 1234) {
+        if (job.post_id === deleted_id) {
             advance = progress;
             await hold_retry;
         } else { await hold_other; }
@@ -1429,12 +1459,12 @@ test('deleted and hidden post failures survive reload and stay distinct from gen
         }
         const other = await queue.submit('5678');
         await wait_until(() => other.status === 'running', 'another post to occupy the worker');
-        const submission = await fetch(origin + '/posts/1234/jobs', { method: 'POST' });
+        const submission = await fetch(`${origin}/posts/${deleted_id}/jobs`, { method: 'POST' });
         assert.equal(submission.status, 202);
         const queued = await submission.json();
         assert.equal(queued.status, 'queued');
         assert.deepEqual(await (await fetch(origin + '/jobs/' + queued.id)).json(), queued);
-        const waiting = await post(1234);
+        const waiting = await post(deleted_id);
         assert.deepEqual(waiting.active_job, queued);
         assert.equal(waiting.last_attempt_failed, false);
         assert.equal(waiting.failure_reason, undefined);
@@ -1446,7 +1476,7 @@ test('deleted and hidden post failures survive reload and stay distinct from gen
         assert(!JSON.stringify(data).includes('private'));
         await wait_until(() => Boolean(advance), 'the retry to start');
         assert(advance);
-        const checking = await post(1234);
+        const checking = await post(deleted_id);
         assert.equal(checking.active_job?.status, 'running');
         assert.equal(checking.last_attempt_failed, false, 'The running retry supersedes the previous failure');
         assert.equal(checking.failure_reason, undefined);

@@ -1,0 +1,43 @@
+{
+  "path": "/c/f/pb/page_pc",
+  "parameters": {
+    "kz": "5665578203",
+    "pn": "1"
+  },
+  "response": {
+    "thread": {
+      "id": 5665578203,
+      "title": "避难所建立第308天",
+      "is_partial_visible": 0,
+      "valid_post_num": 1,
+      "reply_num": 1
+    },
+    "page": {
+      "current_page": 1,
+      "total_page": 1,
+      "has_more": 0,
+      "has_prev": 0
+    },
+    "has_fold_comment": 0,
+    "forum": {
+      "name": "猎奇"
+    },
+    "first_floor": {
+      "id": 119353925013,
+      "floor": 1,
+      "time": 1524577489,
+      "sub_post_number": 0,
+      "content": [
+        {
+          "text": "第一次有了不同的声音\n第一次有了搞事的人\n目前两万四千人\n不错",
+          "type": 0
+        },
+        {
+          "bsize": "560,369",
+          "type": 3,
+          "origin_src": "https://imgsrc.baidu.com/forum/pic/item/9523307adab44aedaaa5ecbdbf1c8701a08bfbbf.jpg"
+        }
+      ]
+    }
+  }
+}

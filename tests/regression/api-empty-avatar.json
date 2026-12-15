@@ -1,0 +1,20 @@
+{
+  "thread_id": 11074083783,
+  "floors": [
+    6,
+    8,
+    10,
+    14,
+    15,
+    22
+  ],
+  "url": "https://gss0.bdstatic.com/6LZ1dD3d1sgCo2Kml5_Y_D3/sys/portrait/item/tb.1.2c306a39.x9iObN-DrgDi0M7Ok1sa_Q",
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "image/jpeg",
+      "content-length": "0"
+    },
+    "body": ""
+  }
+}

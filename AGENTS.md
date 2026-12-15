@@ -3,3 +3,8 @@
 - Open the affected thread on the live Tieba website and inspect the exact floor or nested reply in a browser. Compare what Tieba renders with the API response and the backup. API data alone cannot establish what readers see.
 - If Baidu asks for human verification, keep the visible browser window open and immediately ask the user to complete the challenge. Wait for verification, then resume the inspection in the same tab. Never silently skip this step or try to bypass the challenge.
 - Base the fix on what the live page displays today. If the target remains inaccessible, tell the user what is still unverified and leave that part of the investigation open.
+
+## Regression fixtures
+
+- For every fix prompted by a failed backup, save the smallest relevant excerpt of the real API response or resource download in `tests/regression/`. Include the thread ID and, when applicable, the floor, post ID, nested reply ID and pagination cursor. Preserve missing fields, empty values and original types. Remove credentials and unrelated personal data.
+- Load the fixture in an offline test that reproduces the failure and asserts the verified behavior. Reuse a fixture when multiple jobs fail in the same way. Inline synthetic examples can cover additional edge cases, but they do not replace the recorded case.
