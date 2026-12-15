@@ -203,14 +203,18 @@ test('space rule is narrow, auditable and reversible with strict mode', () => {
     assert(regression_report(baseline, actual).differences.length > 1);
 });
 
-test('recorded unnumbered emoticon survives floor/reply collection and offline image mapping', async () => {
+test('empty and unnumbered emoticon keys share Tieba’s default smiley in offline backups', async () => {
     // Content item from thread 11052619456, floor 85, nested offset 10.
     const { content } = JSON.parse(await readFile('tests/regression/api-unnumbered-emoticon.json', 'utf8'));
     const url = 'https://tb3.bdstatic.com/emoji/image_emoticon@2x.png';
     const html = `<img class="BDE_Smiley" width="30" height="30" changedsize="false" src="${url}">`;
     assert.equal(render_api_content(content), html);
+    // Verified on Tieba at 1792366854#23714891590 and 1530982369#19675814313.
+    const empty = { type: 2, text: '', c: '' };
+    assert.equal(render_api_content([{ type: 0, text: '把裙子去掉' }, empty]), '把裙子去掉' + html);
+    assert.throws(() => render_api_content([{ type: 2, c: '' }]), /content\.text/);
     const records = structuredClone(fixtures);
-    (records[0].response.first_floor as Record<string, unknown>).content = content;
+    (records[0].response.first_floor as Record<string, unknown>).content = [empty];
     const nested = records[2].response.data as Record<string, unknown>;
     (nested.post_list as Record<string, unknown>[])[0].content = content;
     const result = await collect_api(baseline.id, replay(records).request, progress, signal);

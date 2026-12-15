@@ -145,7 +145,8 @@ function emoticon_url(name: string, label: unknown): string {
             return `https://tb2.bdstatic.com/tb/editor/images/${folder}/${name}.gif`;
         }
     }
-    if (name === 'image_emoticon') { return 'https://tb3.bdstatic.com/emoji/image_emoticon@2x.png'; }
+    // Tieba's desktop getEmojiImgFromKey defaults an empty key to 呵呵.
+    if (name === '' || name === 'image_emoticon') { return 'https://tb3.bdstatic.com/emoji/image_emoticon@2x.png'; }
     if (/^image_emoticon\d+$/.test(name)) {
         return `https://gsp0.baidu.com/5aAHeD3nKhI2p27j8IqW0jdnxx1xbK/tb/editor/images/client/${name}.png`;
     }
