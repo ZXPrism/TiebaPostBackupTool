@@ -1,5 +1,6 @@
 import { next_theme } from '../../shared/viewer-core';
 import { prepare_archive } from './archive-viewer';
+import { setup_snow } from './snow';
 import { open_tar_archive } from './tar-reader';
 import type { ActiveJob, ArchiveUrl, BackupSummary, HealthStatus, Job, JobList, PostBackups, ProblemDetails, QueuedJob, Snapshot } from '../../shared/service-contract';
 import { parse_post_input } from '../../shared/post-url';
@@ -618,6 +619,7 @@ function setup_reader(): void {
 }
 
 setup_theme();
+setup_snow(element('snow-toggle'), element('backup-form'));
 setup_manual();
 setup_reader();
 void refresh_health();
