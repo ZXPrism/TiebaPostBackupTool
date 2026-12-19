@@ -9,6 +9,11 @@
 - For every fix prompted by a failed backup, save the smallest relevant excerpt of the real API response or resource download in `tests/regression/`. Include the thread ID and, when applicable, the floor, post ID, nested reply ID and pagination cursor. Preserve missing fields, empty values and original types. Remove credentials and unrelated personal data.
 - Load the fixture in an offline test that reproduces the failure and asserts the verified behavior. Reuse a fixture when multiple jobs fail in the same way. Inline synthetic examples can cover additional edge cases, but they do not replace the recorded case.
 
+## Git pushes
+
+- Push to a Git remote only when the user explicitly requests a push for the current changes. A request to commit, deploy, or do both does not authorize a push. Previous pushes grant no standing permission.
+- Deploy from the local commit. The deployment script packages local `HEAD` directly.
+
 ## Version bumps
 
 - Bump the version whenever a commit changes the frontend or backend, including UI text, styles, the viewer and the userscript. This applies even when the user simply says “commit” or “commit and deploy”.
