@@ -1,5 +1,6 @@
 import { next_theme } from '../../shared/viewer-core';
 import { prepare_archive } from './archive-viewer';
+import { changes_by_type, parse_changelog, type Release } from './changelog';
 import { setup_snow } from './snow';
 import { open_tar_archive } from './tar-reader';
 import type { ActiveJob, ArchiveUrl, BackupSummary, HealthStatus, Job, JobList, PostBackups, ProblemDetails, QueuedJob, Snapshot } from '../../shared/service-contract';
@@ -49,13 +50,75 @@ function setup_theme(): void {
     });
 }
 
+function setup_dialog(name: 'manual' | 'changelog'): HTMLDialogElement {
+    const dialog = element<HTMLDialogElement>(name + '-dialog');
+    element(name + '-close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', event => {
+        if (event.target !== dialog) { return; }
+        const { left, top, right, bottom } = dialog.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) { dialog.close(); }
+    });
+    return dialog;
+}
+
+function render_release({ version, date, changes }: Release): HTMLElement {
+    const entry = node('section');
+    const heading = node('h3', 'v' + version);
+    heading.append(node('time', date));
+    const list = node('ul');
+    for (const { type, parts } of changes_by_type(changes)) {
+        const item = node('li');
+        const badge = node('span', type, 'change-type');
+        badge.dataset.type = type;
+        const content = node('p');
+        for (const part of parts) {
+            if (typeof part === 'string') { content.append(part); continue; }
+            const link = node('a', String(part.id));
+            link.href = part.url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.title = '在贴吧查看原贴';
+            content.append(link);
+        }
+        item.append(badge, content);
+        list.append(item);
+    }
+    entry.append(heading, list);
+    return entry;
+}
+
+function setup_changelog(): void {
+    const dialog = setup_dialog('changelog');
+    const body = element('changelog-body');
+    let requested = false;
+    element('changelog-open').addEventListener('click', async () => {
+        dialog.showModal();
+        body.scrollTop = 0;
+        if (requested) { return; }
+        requested = true;
+        const status = node('p', '正在加载更新日志…');
+        status.setAttribute('role', 'status');
+        body.replaceChildren(status);
+        try {
+            const response = await fetch('./changelog.txt', { signal: AbortSignal.timeout(15000) });
+            if (!response.ok) { throw new Error(); }
+            const releases = parse_changelog(await response.text());
+            if (!releases.length) { status.textContent = '暂无更新记录。'; return; }
+            body.replaceChildren(...releases.map(render_release));
+        } catch (error) {
+            requested = false;
+            status.textContent = error instanceof SyntaxError ? error.message : '更新日志加载失败，请重新打开试试。';
+        }
+    });
+}
+
 function sync_manual_backup_label(): void {
     const label = document.getElementById('manual-backup-label');
     if (label) { label.textContent = start.textContent; }
 }
 
 function setup_manual(): void {
-    const dialog = element<HTMLDialogElement>('manual-dialog');
+    const dialog = setup_dialog('manual');
     const body = element('manual-body');
     const heading = element('manual-heading');
     const back = element<HTMLButtonElement>('manual-back');
@@ -96,14 +159,8 @@ function setup_manual(): void {
         body.querySelector<HTMLButtonElement>(`[data-article="${article}"]`)?.focus();
     });
     element('manual-open').addEventListener('click', () => { index(); dialog.showModal(); });
-    element('manual-close').addEventListener('click', () => dialog.close());
     prev.addEventListener('click', () => show(page - 1));
     next.addEventListener('click', () => show(page + 1));
-    dialog.addEventListener('click', event => {
-        if (event.target !== dialog) { return; }
-        const { left, top, right, bottom } = dialog.getBoundingClientRect();
-        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) { dialog.close(); }
-    });
     document.addEventListener('keydown', event => {
         if (dialog.open && pages.length > 1 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
             event.preventDefault();
@@ -620,6 +677,7 @@ function setup_reader(): void {
 
 setup_theme();
 setup_snow(element('snow-toggle'), element('backup-form'));
+setup_changelog();
 setup_manual();
 setup_reader();
 void refresh_health();

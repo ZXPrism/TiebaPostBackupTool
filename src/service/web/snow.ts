@@ -32,6 +32,15 @@ export function setup_snow(button: HTMLButtonElement, bar: HTMLElement): void {
 }
 
 const max_height = 10;
+const sweep_seconds = 0.8;
+
+function next_gust(start: number) {
+    return {
+        start,
+        duration: 3.5 + Math.random() * 1.5,
+        speed: (Math.random() < 0.5 ? -1 : 1) * (170 + Math.random() * 60),
+    };
+}
 
 function settle(cover: Float32Array, center: number, spacing: number) {
     const radius = (12 + Math.random() * 14) / spacing;
@@ -80,11 +89,16 @@ function start_snow(bar: HTMLElement, cover: Float32Array) {
     snow.addColorStop(0.35, '#e4f2ff');
     snow.addColorStop(1, '#fff');
     let last = performance.now();
+    let time = 0;
+    let gust = next_gust(4 + Math.random() * 4);
     let frame: number;
     const draw = (now: number) => {
         const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
         last = now;
-        const time = now / 1000;
+        time += dt;
+        if (time > gust.start + gust.duration + sweep_seconds) {
+            gust = next_gust(time + 10 + Math.random() * 12);
+        }
         const wind = 8 + 5 * Math.sin(time * 0.38);
         const edge = bar.getBoundingClientRect();
         // Keep the 2px focus outline and its 2px offset clear of snow.
@@ -95,11 +109,22 @@ function start_snow(bar: HTMLElement, cover: Float32Array) {
         context.fillStyle = style.color;
         for (const flake of flakes) {
             const { depth, phase } = flake;
-            const fall = (16 + depth * 60) * dt;
+            let fall = (16 + depth * 60) * dt;
+            let drift = wind + 10 * Math.sin(phase + time * (0.6 + depth));
+            // The gust reaches the upper flakes first and eases in and out at each height.
+            const progress = (time - gust.start - flake.y * sweep_seconds) / gust.duration;
+            if (progress > 0 && progress < 1 && !flake.landed) {
+                const strength = Math.sin(Math.PI * progress) ** 2;
+                // Nearby flakes share an eddy, with a little independent flutter.
+                const shear = Math.sin(14 * flake.y + 2 * time);
+                const lift = Math.cos(4 * Math.PI * flake.x + 2 * time);
+                const flutter = Math.sin(phase + time * (2.7 + depth));
+                drift += gust.speed * strength * (0.45 + 0.8 * depth) * (1 + 0.2 * shear + 0.1 * flutter);
+                fall *= 1 - strength * (0.5 + 0.45 * lift + 0.25 * flutter);
+            }
             flake.y += fall / (height + 16);
             if (flake.y > 1) { flake.y -= 1; flake.x = Math.random(); flake.landed = false; }
             if (flake.landed) { continue; }
-            const drift = wind + 10 * Math.sin(phase + time * (0.6 + depth));
             flake.x = (flake.x + drift * dt / (width + 16) + 1) % 1;
             const x = flake.x * (width + 16) - 8;
             const y = flake.y * (height + 16) - 8;

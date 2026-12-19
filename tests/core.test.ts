@@ -3,6 +3,7 @@ import { prepare_viewer_post, render_viewer_shell } from '../src/shared/viewer-c
 import { create_viewer_html } from '../src/shared/viewer';
 import { write_tar } from '../src/service/archive';
 import { open_tar_archive } from '../src/service/web/tar-reader';
+import { changes_by_type, parse_changelog } from '../src/service/web/changelog';
 import { save_image, save_images } from '../src/service/images';
 import { config } from '../src/service/config';
 import { test } from 'node:test';
@@ -25,6 +26,64 @@ import { type JobQueue, QueueFullError } from '../src/service/queue';
 
 const bytes = await readFile('tests/regression/post.json');
 const baseline = JSON.parse(bytes.toString()) as ExportedPost;
+
+test('changelog preserves individual typed changes, repeated types and post links in file order', () => {
+    const text = [
+        '// v3.1.0-dev.24 2026-12-20', '// [新增] 模板',
+        'v3.1.0-dev.23 2026-12-19',
+        '[修复] 修复了 #1412413122 和 https://tieba.baidu.com/p/2108604282?pn=3#123 的备份问题。',
+        '  // 注释', '[新增] 图册。', '[修复] 头像。', '',
+        'v3.1.0 2024-02-29', '[维护] 普通数字 1412413122、#0、#01、#9007199254740992 和 <b>文字</b>。',
+    ].join('\r\n');
+    assert.deepEqual(parse_changelog(text), [
+        { version: '3.1.0-dev.23', date: '2026-12-19', changes: [
+            { type: '修复', parts: [
+                '修复了 ', { id: 1412413122, url: 'https://tieba.baidu.com/p/1412413122' },
+                ' 和 ', { id: 2108604282, url: 'https://tieba.baidu.com/p/2108604282' }, ' 的备份问题。',
+            ] },
+            { type: '新增', parts: ['图册。'] },
+            { type: '修复', parts: ['头像。'] },
+        ] },
+        { version: '3.1.0', date: '2024-02-29', changes: [
+            { type: '维护', parts: ['普通数字 1412413122、#0、#01、#9007199254740992 和 <b>文字</b>。'] },
+        ] },
+    ]);
+    const [release] = parse_changelog('v3.1.0 2026-12-19\n[修复] https://example.com/p/1#23、https://c.tieba.baidu.com/p/456/。');
+    assert.deepEqual(release.changes[0].parts, ['https://example.com/p/1#23、', { id: 456, url: 'https://tieba.baidu.com/p/456' }, '。']);
+});
+
+test('changelog display follows template order and keeps changes of the same type in file order', () => {
+    const [release] = parse_changelog([
+        'v3.1.0 2026-12-19', '[安全] 防护', '[修复] #123', '[维护] 文档', '[优化] 排版',
+        '[移除] 旧接口', '[新增] 图册', '[修复] #456', '[变更] 默认设置',
+    ].join('\n'));
+    const original = [...release.changes];
+    const display = changes_by_type(release.changes);
+    assert.deepEqual(display.map(change => change.type), ['新增', '优化', '修复', '修复', '变更', '移除', '维护', '安全']);
+    assert.deepEqual(display.slice(2, 4), [original[1], original[6]]);
+    assert.deepEqual(release.changes, original);
+});
+
+test('each changelog type can be used alone and invalid lines report their location', () => {
+    const heading = 'v3.1.0 2026-12-19\n';
+    for (const type of ['新增', '优化', '修复', '变更', '移除', '维护', '安全']) {
+        assert.deepEqual(parse_changelog(heading + '[' + type + '] 内容')[0].changes, [{ type, parts: ['内容'] }]);
+    }
+    for (const bad of ['内容', '[] 内容', '[其他] 内容', '[新增]', '[维护]  ', '[修复]内容']) {
+        assert.throws(() => parse_changelog(heading + '[优化] 有效内容\n// 注释\n' + bad), /CHANGELOG\.txt 第 4 行/, bad);
+    }
+});
+
+test('changelog checks every version heading and requires at least one change per version', () => {
+    assert.deepEqual(parse_changelog('// 模板\n// v3.1.0 2026-12-19\n// [维护] 更新内容\n'), []);
+    const prefix = 'v3.1.0 2026-12-19\n[维护] 更新内容\n\n// 注释\n';
+    for (const entry of ['[修复] 内容', '2026-12-18', 'v3.0.0', 'v3.0 2026-12-18',
+        'v3.0.0 2026-1-1', 'v3.0.0 2026-02-29', 'v3.0.0 2026-13-01',
+        'v3.0.0 2026-12-18', 'v3.0.0 2026-12-18\n// [维护] 内容\n  \n']) {
+        assert.throws(() => parse_changelog(prefix + entry), /CHANGELOG\.txt 第 5 行/, entry);
+    }
+    assert.throws(() => parse_changelog('v3.1.0 2026-12-19\n[优化] 内容\nv3.0.0 2026-12-18\n[新增] 内容'), /第 3 行前应留空行/);
+});
 
 test('phase time estimates survive serialization and include stalls, retries and changing totals', () => {
     const job: Job = { id: 'timing', post_id: 123, url: 'https://tieba.baidu.com/p/123', status: 'running',

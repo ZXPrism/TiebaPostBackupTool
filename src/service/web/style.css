@@ -195,8 +195,8 @@ h1 {
 :root[data-theme="light"] #theme-toggle .t-light,
 :root[data-theme="dark"] #theme-toggle .t-dark { display: block; }
 
-/* --- Manual dialog --- */
-dialog.manual-dialog {
+/* --- Information dialogs --- */
+dialog.info-dialog {
     width: min(560px, calc(100% - 32px));
     padding: 0;
     border: 1px solid var(--rule-strong);
@@ -204,22 +204,99 @@ dialog.manual-dialog {
     color: var(--ink);
     margin: auto;
 }
-dialog.manual-dialog::backdrop {
+dialog.info-dialog::backdrop {
     background: rgba(16, 16, 14, 0.55);
 }
-.manual-head {
+.info-head {
     display: flex;
     justify-content: space-between;
     align-items: center;
     padding: 14px 18px;
     border-bottom: 1px solid var(--rule);
 }
-.manual-head h2 {
+.info-head h2 {
     margin: 0;
     font-size: 15px;
     font-weight: 650;
     letter-spacing: .02em;
 }
+.info-close {
+    width: 28px;
+    height: 28px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 18px;
+    line-height: 1;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+}
+.info-close:hover { border-color: var(--rule); color: var(--ink); background: var(--inset); }
+
+#changelog-body {
+    max-height: min(60vh, 520px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0 20px;
+    overflow-wrap: anywhere;
+}
+#changelog-body section { padding: 18px 0; }
+#changelog-body section + section { border-top: 1px solid var(--rule-soft); }
+#changelog-body h3 {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 0 0 12px;
+    font: 600 16px/1.5 var(--mono);
+}
+#changelog-body time { font-size: 12px; font-weight: 400; color: var(--ink-2); }
+#changelog-body ul {
+    display: grid;
+    gap: 10px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+#changelog-body li {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: start;
+    gap: 10px;
+}
+.change-type {
+    margin-top: 2px;
+    padding: 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+    color: var(--ink-2);
+    background: color-mix(in srgb, currentColor 9%, var(--surface));
+    border: 1px solid color-mix(in srgb, currentColor 23%, var(--surface));
+}
+.change-type[data-type="新增"] { color: var(--ok); }
+.change-type[data-type="优化"] { color: var(--accent); }
+.change-type[data-type="修复"] { color: light-dark(#974600, #ffb569); }
+.change-type[data-type="变更"] { color: light-dark(#6d38ae, #c6a6ff); }
+.change-type[data-type="移除"] { color: light-dark(#ab2853, #ff93b5); }
+.change-type[data-type="安全"] { color: var(--danger); }
+#changelog-body p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.7;
+    color: var(--ink-2);
+}
+#changelog-body p[role="status"] { padding: 28px 0; text-align: center; }
+#changelog-body a {
+    color: var(--accent);
+    text-decoration: underline;
+    font-family: var(--mono);
+}
+#changelog-body a:hover { text-decoration-thickness: 2px; }
+
+/* --- Manual dialog --- */
 .manual-head-left {
     display: flex;
     align-items: center;
@@ -281,19 +358,6 @@ dialog.manual-dialog::backdrop {
     flex-shrink: 0;
 }
 .manual-list-btn:hover .manual-list-arrow { color: var(--ink); }
-.manual-close {
-    width: 28px;
-    height: 28px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--ink-2);
-    font-size: 18px;
-    line-height: 1;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-}
-.manual-close:hover { border-color: var(--rule); color: var(--ink); background: var(--inset); }
 .manual-body {
     padding: 20px 22px;
 }
@@ -760,12 +824,13 @@ input:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visibl
     color: var(--ink-2);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 680px) {
     .site-header { flex-direction: column; align-items: flex-start; gap: 12px; }
     .header-tools { flex-wrap: wrap; }
 }
-@media (max-width: 380px) {
+@media (max-width: 420px) {
     .header-tools { width: 100%; justify-content: space-between; gap: 4px; }
+    .header-tools .icon-btn { flex: 1 0 26px; max-width: 32px; font-size: clamp(12px, 3.7vw, 14px); }
     .status-chip { padding: 0 4px; gap: 4px; font-size: clamp(11px, 3.4vw, 12.5px); }
 }
 @media (max-width: 600px) {

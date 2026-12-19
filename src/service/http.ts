@@ -132,6 +132,7 @@ export function create_app(queue: JobQueue, base_path = config.base_path) {
         const assets: Record<string, [string, string]> = {
             '/': ['src/service/web/index.html', 'text/html; charset=utf-8'],
             '/app.js': ['dist/service/web/app.js', 'text/javascript; charset=utf-8'],
+            '/changelog.txt': ['CHANGELOG.txt', 'text/plain; charset=utf-8'],
             '/style.css': ['src/service/web/style.css', 'text/css; charset=utf-8'],
             '/viewer.css': ['src/shared/viewer.css', 'text/css; charset=utf-8'],
         };

@@ -1,4 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'tsup';
+import { parse_changelog } from './web/changelog';
+
+// Validate the same plain-text file that the dialog reads at runtime.
+parse_changelog(readFileSync('CHANGELOG.txt', 'utf8'));
 
 export default defineConfig([
     {
