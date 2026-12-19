@@ -97,8 +97,8 @@ function original_image(item: RecordValue): string {
     return link(proxy.searchParams.get('src'), 'content.big_cdn_src.src');
 }
 
-// Legacy PC UeditorEmotion configuration: prefix + two-digit index, GIF images.
-// Source: https://tb1.bdstatic.com/tb/_/ueditor_emotion_a903913.js
+// Legacy PC GIF keys use a prefix and a two-digit index.
+// UeditorEmotion packs: https://tb1.bdstatic.com/tb/_/ueditor_emotion_a903913.js
 const legacy_emoticons = [
     { prefix: 'b', count: 62, folder: 'qpx_n' },
     { prefix: 't_00', count: 40, folder: 'tsj' },
@@ -111,6 +111,8 @@ const legacy_emoticons = [
     { prefix: 'xyj_0', count: 50, folder: 'xyj' },
     { prefix: '10th_0', count: 12, folder: '10th' },
     { prefix: 'yz_0', count: 46, folder: 'shadow' },
+    // Thread 2108604282, floor 230: legacy Tieba renders she_008 (喜庆鼓) as jd/sn_0008.gif.
+    { prefix: 'she_0', count: 14, folder: 'jd', file_prefix: 'sn_00' },
 ];
 
 // Ueditor's 痒小贱 pack. The PC API also exposes these GIFs under client
@@ -138,11 +140,11 @@ function emoticon_url(name: string, label: unknown): string {
         const extension = Number(face[1]) >= 51 ? 'gif' : 'png';
         return `https://tb2.bdstatic.com/tb/editor/images/face/${name}.${extension}`;
     }
-    for (const { prefix, count, folder } of legacy_emoticons) {
+    for (const { prefix, count, folder, file_prefix = prefix } of legacy_emoticons) {
         if (!name.startsWith(prefix)) { continue; }
         const index = name.slice(prefix.length);
         if (/^\d{2}$/.test(index) && Number(index) >= 1 && Number(index) <= count) {
-            return `https://tb2.bdstatic.com/tb/editor/images/${folder}/${name}.gif`;
+            return `https://tb2.bdstatic.com/tb/editor/images/${folder}/${file_prefix}${index}.gif`;
         }
     }
     // Tieba defaults an empty key to 呵呵. The legacy client PNGs for 么么哒 and 假装看不见 return 404.

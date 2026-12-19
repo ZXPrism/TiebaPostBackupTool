@@ -478,6 +478,18 @@ test('recorded floor and nested emoticons use the correct GIF or PNG in the offl
     }
 });
 
+test('legacy she emoticons map three-digit API keys to four-digit sn GIF filenames', () => {
+    for (let i = 1; i <= 14; i++) {
+        const key = `she_${String(i).padStart(3, '0')}`;
+        const file = `sn_${String(i).padStart(4, '0')}.gif`;
+        const html = render_api_content([{ type: 2, text: key }]);
+        assert(html.includes(`src="https://tb2.bdstatic.com/tb/editor/images/jd/${file}"`), key);
+    }
+    for (const name of ['she_000', 'she_015', 'she_08', 'she_0008', 'she_008.gif']) {
+        assert.throws(() => render_api_content([{ type: 2, text: name }]), /尚未支持/);
+    }
+});
+
 test('legacy emoticon packs enforce their bounds and client aliases require matching labels', () => {
     for (const [name, folder] of [['zxh_050', 'pczxh'], ['xyj_050', 'xyj'], ['10th_012', '10th']]) {
         const html = render_api_content([{ type: 2, text: name }]);
