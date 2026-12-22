@@ -12,7 +12,7 @@
   "max_image_bytes": 26214400,
   "request_timeout_ms": 30000,
   "api_max_retries": 3,
-  "max_api_pages": 2000,
+  "max_api_pages": 3000,
   "job_timeout_ms": 7200000,
   "cos": {
     "enabled": false,

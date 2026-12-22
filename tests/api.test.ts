@@ -11,7 +11,7 @@ import { compare_posts, normalize_content_spaces, regression_report } from '../s
 import { create_api_request, create_gallery_request, RequestPacer, sign_form } from '../src/service/api';
 import type { HttpClient, HttpResponse, HttpSession } from '../src/service/transport';
 import { create_runner } from '../src/service/worker';
-import { config } from '../src/service/config';
+import { config, load_config } from '../src/service/config';
 import type { ExportedPost, Post } from '../src/shared/types';
 import type { Progress } from '../src/shared/progress';
 import type { PostBackups } from '../src/shared/service-contract';
@@ -691,6 +691,21 @@ test('a zero-reply thread can omit post_list and still preserve its opening floo
     delete response.post_list;
     Object.assign(response.thread as object, { valid_post_num: 2, reply_num: 2 });
     await assert.rejects(collect(), /post_list/);
+});
+
+test('default page limit accepts the recorded 2449 pages and stops above 3000', async () => {
+    const { response: { page } } = JSON.parse(await readFile('tests/regression/api-page-limit.json', 'utf8'));
+    const limit = load_config('config.json').max_api_pages;
+    const collect = (max_pages: number, total_page: number = page.total_page) => {
+        // The rejection happens on the first response. Reuse the short replay for unrelated content.
+        const records = structuredClone(fixtures);
+        records[0].response.page = { ...page, total_page };
+        return collect_api(baseline.id, replay(records).request, progress, signal, max_pages);
+    };
+    await assert.rejects(collect(2000), /接口页数 2449 超过 2000 页限制/);
+    assert.equal((await collect(limit)).metadata.page_cnt, 2449);
+    assert.equal((await collect(limit, 3000)).metadata.page_cnt, 3000);
+    await assert.rejects(collect(limit, 3001), /接口页数 3001 超过 3000 页限制/);
 });
 
 test('API accepts changing page and reply totals while keeping the initial thread metadata', async () => {

@@ -1,0 +1,17 @@
+{
+  "path": "/c/f/pb/page_pc",
+  "parameters": {
+    "kz": "6310426903",
+    "pn": "1"
+  },
+  "response": {
+    "thread": {
+      "id": 6310426903
+    },
+    "page": {
+      "current_page": 1,
+      "total_page": 2449,
+      "has_more": 1
+    }
+  }
+}
